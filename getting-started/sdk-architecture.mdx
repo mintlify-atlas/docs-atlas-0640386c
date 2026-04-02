@@ -1,0 +1,154 @@
+---
+title: 'SDK architecture'
+description: 'Understand the layered architecture of the Matter SDK, how messages flow through the stack, and how the source tree is organized.'
+---
+
+The Matter SDK is structured as a set of distinct horizontal layers. Each layer has a well-defined responsibility, and messages flow upward through these layers from the network to cluster-specific application logic. Understanding this structure helps you navigate the source tree, debug issues, and know where to add new functionality.
+
+## Layered architecture
+
+```
+┌──────────────────────────────────────────┐
+│          Cluster Implementations         │  src/app/clusters/
+├──────────────────────────────────────────┤
+│                 Ember Layer              │  zzz_generated/ + ZAP
+├──────────────────────────────────────────┤
+│                   Core                  │  src/app/, src/lib/
+├──────────────────────────────────────────┤
+│               Platform API              │  src/include/platform/
+├──────────────────────────────────────────┤
+│              Platform Layer             │  src/platform/
+└──────────────────────────────────────────┘
+         ↑ Network / OS / Hardware
+```
+
+### Platform layer
+
+The platform layer sits at the bottom of the stack. It implements the connection to the underlying network stack and the base operating system. Raw messages arrive from the network (via Wi-Fi, Thread, Ethernet, or BLE) and are received by the platform layer, which lifts them out of the OS-specific transport and routes them upward into the Platform API.
+
+Each supported OS and hardware target has its own platform implementation under `src/platform/`. For example, `src/platform/Linux/` contains the Linux implementation, `src/platform/Darwin/` contains the macOS implementation, and embedded targets each have their own subdirectory.
+
+### Platform API
+
+The Platform API defines a stable, OS-agnostic interface that the layers above use to interact with platform-specific functionality. It consists primarily of abstract base classes and delegate interfaces declared in `src/include/platform/`.
+
+The Platform API handles concerns such as:
+- Network interface management
+- Key-value storage (for non-volatile device state)
+- Device information (vendor ID, product ID, serial number)
+- BLE commissioning transport abstraction
+- Thread / Wi-Fi provisioning callbacks
+
+By programming against the Platform API rather than any specific platform implementation, the core stack remains portable across all supported operating systems and microcontroller families.
+
+### Core
+
+The Core layer is the largest part of the SDK. It implements the bulk of the Matter specification, including:
+
+- **Session management** — PASE (commissioning) and CASE (operational) session establishment using the Noise protocol framework
+- **Message framing and encryption** — AES-CCM message encryption, message counters, and replay protection
+- **Reliable messaging** — the Matter Message Reliability Protocol (MRP) for acknowledged delivery over UDP
+- **Interaction Model** — the Read, Write, Subscribe, and Invoke interactions defined by the Matter specification
+- **Fabric management** — fabric credentials, Node Operational Credentials (NOC), and the Trust Anchor store
+- **Group messaging** — multicast communication within a fabric
+
+The primary goal of the Core layer is to receive messages from the network, apply all security and protocol processing, and deliver a validated, decoded request to the Ember layer. At that point the Core layer's job is done — it has produced a clean cluster request (cluster ID, command/attribute ID, endpoint ID, and payload) and handed it off.
+
+Core source lives primarily under `src/app/` (Interaction Model, data model engine) and `src/lib/` (foundational libraries, memory management, embedded utilities).
+
+### Ember layer
+
+The Ember layer is what makes a specific firmware image a specific device. It is a **generated** layer — not written by hand, but produced by the ZAP code generation tool from a `.zap` configuration file that describes the device's endpoint composition.
+
+When the Core layer delivers a cluster request, the Ember layer checks:
+
+1. Does this device have the requested **endpoint**?
+2. Does that endpoint implement the requested **cluster**?
+3. Does that cluster expose the requested **attribute** or **command**?
+4. Does the requester have the required **access control** permissions?
+
+If all checks pass, the Ember layer routes the request to the appropriate cluster implementation callback. If any check fails, it returns an error response to the requester.
+
+Because the Ember layer is generated per-device, it encodes the entire device composition as compiled-in lookup tables. This makes attribute and command dispatch very efficient on constrained embedded hardware. The generated output lives in `zzz_generated/app-common/app-common/zap-generated/`.
+
+### Cluster implementations
+
+Cluster implementations are the application logic that backs individual Matter clusters. They receive requests from the Ember layer — reads, writes, and command invocations — and are responsible for:
+
+- Carrying out the requested operation (for example, toggling a GPIO for the On/Off cluster)
+- Returning attribute values on read requests
+- Generating events (for example, `StateChange` events when an attribute changes)
+- Initiating attribute change reports to subscribed controllers
+
+Simple cluster logic lives directly in Ember callback functions. More complex clusters use run-time-installed interface objects (such as `CommandHandlerInterface` or `AttributeAccessInterface`) that decouple the cluster logic from the generated Ember scaffolding. All C++ cluster implementation files live under `src/app/clusters/`, with one subdirectory per cluster.
+
+## Message flow end to end
+
+The following outlines how a chip-tool `onoff on` command reaches the cluster implementation inside a device:
+
+1. **chip-tool** encodes an `Invoke Request` for the On/Off cluster `On` command, encrypts it, and sends it over UDP.
+2. The **Platform Layer** on the device receives the UDP packet from the OS network stack.
+3. The **Platform API** lifts the raw bytes and passes them to the **Core** session layer.
+4. **Core** decrypts the message, verifies the message counter, and processes it through the Interaction Model engine as an `Invoke Request`.
+5. Core constructs a `CommandHandler` object with the decoded cluster ID (`0x0006`), command ID (`0x01`), and endpoint ID (`1`), and dispatches it to the **Ember** layer.
+6. **Ember** looks up endpoint 1, confirms it has the On/Off cluster, verifies the requester's access control entry, and calls the `emberAfOnOffClusterOnCallback` function.
+7. The **cluster implementation** in `src/app/clusters/on-off-server/on-off-server.cpp` receives the callback, sets the `OnOff` attribute to `true`, and triggers any registered attribute change listeners.
+8. The Ember layer sends back an `Invoke Response` with a success status code, which Core encrypts and the Platform Layer transmits back to chip-tool.
+
+## Source directory reference
+
+| Directory | Contents |
+|---|---|
+| `src/controller/` | Client-side (controller) code. Includes the C++ `DeviceCommissioner` and `DeviceProxy` classes, as well as the Python controller bindings used by the testing framework. |
+| `src/app/` | Server-side Interaction Model engine — `InteractionModelEngine`, `ReadHandler`, `WriteHandler`, `CommandHandler`, and `ReportScheduler`. Also contains the attribute persistence layer. |
+| `src/app/clusters/` | One subdirectory per cluster. Each contains the C++ implementation of that cluster's server-side logic (for example `on-off-server/`, `level-control/`, `door-lock-server/`). |
+| `src/app/zap-templates/zcl/data-model/chip/` | Cluster definition XML files. These are the authoritative source for cluster IDs, attribute IDs, command IDs, and conformance rules, and are consumed by ZAP during code generation. |
+| `src/platform/` | Platform-specific implementations of the Platform API (Linux, Darwin, FreeRTOS, Zephyr, etc.). |
+| `src/include/platform/` | Platform API abstract interface headers (`DeviceLayer.h`, `KeyValueStoreManager.h`, `ConnectivityManager.h`, etc.). |
+| `src/lib/support/` | Embedded-friendly versions of common C++ utilities: buffer management, encoding helpers, linked lists, and logging. |
+| `src/python_testing/` | Python-based certification test automation scripts. |
+| `src/app/tests/suites/certification/` | YAML-format certification test scripts used by the YAML test runner. |
+| `examples/` | Example device apps and controllers. `examples/chip-tool/` is the C++ controller. `examples/lighting-app/` is the lighting device example. `examples/all-clusters-app/` is the QA test app. |
+| `scripts/` | Build and tooling scripts. Key scripts include `bootstrap.sh`, `activate.sh`, `build/build_examples.py`, `tools/zap/run_zaptool.sh`, and `tools/zap_regen_all.py`. |
+| `zzz_generated/` | ZAP-generated code. `zzz_generated/app-common/app-common/zap-generated/` contains the generated cluster namespaces, attribute metadata tables, and callback declarations used by every device. |
+| `data_model/` | Spec-derived data model files used for conformance checking. These are generated output and should not be edited manually. |
+
+## The Ember layer and ZAP code generation
+
+The relationship between ZAP and the Ember layer is central to how the SDK defines device composition.
+
+**ZAP** (Zigbee Advanced Platform) is the GUI and CLI tool used to configure which endpoints, clusters, attributes, commands, and features a device exposes. Each example stores its device composition in a `.zap` file — for example, `examples/lighting-app/lighting-common/lighting-app.zap`.
+
+The `.zap` file is a JSON document that ZAP reads and renders as a graphical editor. When you are done configuring the device in ZAP, the tool compiles the `.zap` file into a human-readable `.matter` file (a text representation of the data model) and generates C++ source files that implement the Ember layer for that specific device composition.
+
+The code generation step is run with:
+
+```bash
+./scripts/tools/zap/generate.py examples/lighting-app/lighting-common/lighting-app.zap
+```
+
+To regenerate all examples at once:
+
+```bash
+./scripts/tools/zap_regen_all.py
+```
+
+The generated output is committed to the repository under `zzz_generated/`. This means the Ember layer for each example is a compiled artifact of the `.zap` configuration, and you should not edit `zzz_generated/` by hand — any manual edits will be overwritten the next time `generate.py` runs.
+
+To open an existing `.zap` file in the GUI tool:
+
+```bash
+./scripts/tools/zap/run_zaptool.sh examples/lighting-app/lighting-common/lighting-app.zap
+```
+
+The ZAP tool binary is downloaded automatically by `bootstrap.sh` for supported platforms. The version pinned for the SDK is recorded in `scripts/setup/zap.json` and `scripts/setup/zap.version`.
+
+<Info>
+  When you change a `.zap` file, you must run the code generation step and then rebuild the example before your changes take effect. The build system does not automatically re-invoke ZAP.
+</Info>
+
+## Controller-side architecture
+
+The client side of the SDK lives in `src/controller/`. The primary C++ class is `DeviceCommissioner`, which manages the commissioning flow (PASE session, certificate provisioning, CASE session) and produces `DeviceProxy` objects representing commissioned nodes.
+
+`DeviceProxy` is the handle through which a controller sends commands, reads attributes, and establishes subscriptions to a specific operational device. The Python controller (`src/controller/python/`) wraps these C++ classes via CFFI bindings and exposes them as the `chip.ChipDeviceController` module, which is used by the Python testing framework (`src/python_testing/`) and the interactive `matter-repl` shell.

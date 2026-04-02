@@ -1,0 +1,432 @@
+---
+title: 'Unit testing'
+description: 'Write fast C++ unit tests for Matter cluster logic using the pw_unit_test framework (GoogleTest-compatible) and the Matter loopback messaging context.'
+---
+
+Unit tests in the Matter SDK test small, isolated pieces of business logic without launching an external controller or a full device stack. They run as part of the build process and are significantly faster than integration tests.
+
+The SDK uses [Pigweed's pw_unit_test](https://pigweed.dev/pw_unit_test/), which is an implementation of GoogleTest. All GoogleTest assertions and test macros are available.
+
+## Why write unit tests?
+
+- **Speed** — Unit tests compile into standalone binaries and run in milliseconds, with no device bring-up required.
+- **Error injection** — You can trigger conditions that are hard to reproduce over the wire, such as out-of-memory failures or specific timer edge cases.
+- **Composition coverage** — You can test feature combinations that are not present in any example application without defining a new example app.
+- **Automatic CI inclusion** — Any test registered in a `chip_test_suite` BUILD target is automatically picked up by `./gn_build.sh` and run in CI.
+
+## Simple unit tests
+
+Each test function is defined with `TEST(FunctionName)`. There is no fixture or shared state.
+
+```cpp
+#include <pw_unit_test/framework.h>
+
+TEST(YourTestFunction1)
+{
+    // Arrange
+    SomeTypeX foo;
+    foo.DoSomething();
+
+    // Assert — use EXPECT_* to record failures without stopping the test
+    EXPECT_EQ(foo.GetResultCount(), 7);
+
+    foo.DoSomethingElse();
+    EXPECT_EQ(foo.GetResultCount(), 5);
+
+    // Use ASSERT_* to abort the current test on failure
+    SomeTypeY * ptr = foo.GetSomePointer();
+    ASSERT_NE(ptr, nullptr);
+    ptr->DoTheThing();  // Will not execute if the ASSERT above failed
+}
+
+TEST(YourTestFunction2)
+{
+    SomeTypeZ foo;
+    foo.DoSomething();
+    EXPECT_EQ(foo.GetResultCount(), 3);
+}
+```
+
+See [`src/lib/support/tests/TestSpan.cpp`](https://github.com/project-chip/connectedhomeip/blob/master/src/lib/support/tests/TestSpan.cpp) for a simple real-world example.
+
+## Tests with fixtures and setup/teardown
+
+When your tests share state or need initialization and cleanup, derive a test context from `::testing::Test` and use `TEST_F`.
+
+```cpp
+#include <pw_unit_test/framework.h>
+
+class YourTestContext : public ::testing::Test
+{
+public:
+    // Runs once before all tests in this suite
+    static void SetUpTestSuite()
+    {
+        sPerSuiteFixture.Init();
+        ASSERT_TRUE(sPerSuiteFixture.WorkingGreat());
+    }
+
+    // Runs once after all tests in this suite
+    static void TearDownTestSuite()
+    {
+        sPerSuiteFixture.Shutdown();
+    }
+
+protected:
+    // Runs before each individual test function
+    void SetUp()
+    {
+        mPerTestFixture.Init();
+        ASSERT_TRUE(mPerTestFixture.WorkingGreat());
+    }
+
+    // Runs after each individual test function
+    void TearDown()
+    {
+        mPerTestFixture.Shutdown();
+    }
+
+private:
+    static SomeTypeA sPerSuiteFixture;  // shared across all tests
+    SomeTypeB mPerTestFixture;          // fresh instance for each test
+};
+
+SomeTypeA YourTestContext::sPerSuiteFixture;
+
+TEST_F(YourTestContext, YourTestFunction1)
+{
+    mPerTestFixture.DoSomething();
+    EXPECT_EQ(mPerTestFixture.GetResultCount(), 7);
+
+    SomeTypeC * ptr = mPerTestFixture.GetSomePointer();
+    ASSERT_NE(ptr, nullptr);
+    ptr->DoTheThing();
+}
+
+TEST_F(YourTestContext, YourTestFunction2)
+{
+    mPerTestFixture.DoSomethingElse();
+    EXPECT_EQ(mPerTestFixture.GetResultCount(), 9);
+}
+```
+
+<Note>
+  You do not need to override all four lifecycle methods. Omit any that you do not need. If you override none of them, you can use a type alias: `using YourTestContext = SomeBaseContext;`.
+</Note>
+
+## Tests requiring messaging: AppContext
+
+When your cluster implementation needs to send and receive messages, use the `Test::AppContext` base class. It sets up a loopback network layer, a system layer, and two secure sessions connected to each other — everything you need to test message-passing logic without real network hardware.
+
+```cpp
+#include <app/tests/AppTestContext.h>
+
+class YourTestContext : public Test::AppContext
+{
+public:
+    static void SetUpTestSuite()
+    {
+        AppContext::SetUpTestSuite();
+        VerifyOrReturn(!HasFailure());  // Stop if the parent setup failed
+
+        sPerSuiteFixture.Init();
+        ASSERT_TRUE(sPerSuiteFixture.WorkingGreat());
+    }
+
+    static void TearDownTestSuite()
+    {
+        sPerSuiteFixture.Shutdown();
+        AppContext::TearDownTestSuite();
+    }
+
+protected:
+    void SetUp()
+    {
+        AppContext::SetUp();
+        VerifyOrReturn(!HasFailure());
+
+        mPerTestFixture.Init();
+        ASSERT_TRUE(mPerTestFixture.WorkingGreat());
+    }
+
+    void TearDown()
+    {
+        mPerTestFixture.Shutdown();
+        chip::app::EventManagement::DestroyEventManagement();
+        AppContext::TearDown();
+    }
+
+private:
+    static SomeTypeA sPerSuiteFixture;
+    SomeTypeB mPerTestFixture;
+};
+
+SomeTypeA YourTestContext::sPerSuiteFixture;
+
+TEST_F(YourTestContext, CanSendAMessage)
+{
+    // Use the loopback sessions from AppContext to test interaction model logic
+}
+```
+
+<Warning>
+  Always call the parent's `SetUpTestSuite` / `SetUp` **before** your own setup, and check `HasFailure()` immediately afterward. Call the parent's `TearDownTestSuite` / `TearDown` **after** your own teardown.
+</Warning>
+
+## Testing cluster callbacks: a concrete example
+
+The following pattern is used throughout the SDK to test cluster server implementations. The cluster logic is exercised through its public interface, with a mock delegate or callback capturing the output.
+
+```cpp
+#include <app/clusters/on-off-server/on-off-server.h>
+#include <pw_unit_test/framework.h>
+
+// A simple mock that records calls
+class MockOnOffDelegate : public OnOffServer::Delegate
+{
+public:
+    bool onOffCalled = false;
+    bool lastOnOffValue = false;
+
+    void OnOnOffChanged(bool newValue) override
+    {
+        onOffCalled = true;
+        lastOnOffValue = newValue;
+    }
+};
+
+class OnOffTest : public ::testing::Test
+{
+protected:
+    void SetUp()
+    {
+        mDelegate = std::make_unique<MockOnOffDelegate>();
+        OnOffServer::Instance().SetDelegate(kTestEndpointId, mDelegate.get());
+    }
+
+    void TearDown()
+    {
+        OnOffServer::Instance().SetDelegate(kTestEndpointId, nullptr);
+    }
+
+    static constexpr chip::EndpointId kTestEndpointId = 1;
+    std::unique_ptr<MockOnOffDelegate> mDelegate;
+};
+
+TEST_F(OnOffTest, TurningOnNotifiesDelegate)
+{
+    // Act
+    OnOffServer::Instance().SetOnOffValue(kTestEndpointId, true, false);
+
+    // Assert
+    EXPECT_TRUE(mDelegate->onOffCalled);
+    EXPECT_TRUE(mDelegate->lastOnOffValue);
+}
+
+TEST_F(OnOffTest, TurningOffNotifiesDelegate)
+{
+    OnOffServer::Instance().SetOnOffValue(kTestEndpointId, false, false);
+
+    EXPECT_TRUE(mDelegate->onOffCalled);
+    EXPECT_FALSE(mDelegate->lastOnOffValue);
+}
+```
+
+## Testing utilities
+
+The SDK provides several utilities specifically for unit tests.
+
+### Mock clock
+
+Use the mock clock when your code uses `chip::System::SystemClock()`. The mock lets you set exact timestamps, eliminating real-time waits and reducing test flakiness.
+
+```cpp
+#include <system/RAIIMockClock.h>
+
+TEST(TimerTest, ExpiresAtCorrectTime)
+{
+    // RAIIMockClock installs the mock on construction
+    // and restores the real clock on destruction (RAII)
+    System::Clock::Internal::RAIIMockClock clock;
+
+    auto startTime = clock.GetMonotonicTimestamp();
+
+    // Advance the mock clock by 500 ms
+    clock.AdvanceMonotonic(System::Clock::Milliseconds32(500));
+
+    auto endTime = clock.GetMonotonicTimestamp();
+    EXPECT_EQ((endTime - startTime).count(), 500);
+}
+```
+
+The non-RAII version is `System::Clock::Internal::MockClock`, injected via `SetSystemClockForTesting`.
+
+### TestPersistentStorageDelegate
+
+An in-memory key-value store that can be used wherever a `PersistentStorageDelegate` is required. It supports arbitrary key removal and presence checks, making it easy to test storage-dependent logic.
+
+```cpp
+#include <lib/support/TestPersistentStorageDelegate.h>
+
+TEST(StorageTest, CanStoreAndRetrieve)
+{
+    chip::TestPersistentStorageDelegate storage;
+
+    uint8_t writeBuffer[] = { 1, 2, 3 };
+    EXPECT_EQ(storage.SyncSetKeyValue("myKey", writeBuffer, sizeof(writeBuffer)),
+              CHIP_NO_ERROR);
+
+    uint8_t readBuffer[3];
+    uint16_t size = sizeof(readBuffer);
+    EXPECT_EQ(storage.SyncGetKeyValue("myKey", readBuffer, size), CHIP_NO_ERROR);
+    EXPECT_EQ(size, 3u);
+}
+```
+
+### Accessing private members
+
+If your test must access private or protected members of the class under test, create an accessor class:
+
+```cpp
+// In a header, e.g., SomethingTestAccess.h
+namespace chip::Testing {
+
+class SomethingTestAccess
+{
+public:
+    static int GetPrivateCounter(Something & obj) { return obj.mPrivateCounter; }
+};
+
+} // namespace chip::Testing
+```
+
+Add `friend class chip::Testing::SomethingTestAccess;` to the class under test, and add `SomethingTestAccess.h` to `sources` in your `BUILD.gn`. See `ICDConfigurationDataTestAccess.h` for a real example.
+
+## Assertion best practices
+
+<AccordionGroup>
+  <Accordion title="Use specific assertions">
+    Specific assertions produce more useful failure messages.
+
+    ```cpp
+    // Preferred
+    EXPECT_EQ(result, 3);
+    EXPECT_GT(result, 1);
+    EXPECT_STREQ(myString, "hello");
+
+    // Avoid
+    EXPECT_TRUE(result == 3);
+    EXPECT_TRUE(result > 1);
+    EXPECT_EQ(strcmp(myString, "hello"), 0);
+    ```
+  </Accordion>
+  <Accordion title="EXPECT_* vs ASSERT_*">
+    - `EXPECT_*` records a failure and continues the test.
+    - `ASSERT_*` records a failure and returns from the current function immediately.
+    - Use `ASSERT_*` when subsequent code would crash or produce misleading results if the assertion fails.
+    - `ASSERT_*` and `FAIL()` only work in `void` functions. Use `EXPECT_*` + `HasFailure()` in non-void functions.
+  </Accordion>
+  <Accordion title="Subroutine failures">
+    When a subroutine uses `ASSERT_*`, the subroutine returns, but the calling test continues. Check `HasFailure()` if you want to stop the test after a subroutine failure:
+
+    ```cpp
+    void Subroutine()
+    {
+        ASSERT_EQ(1, 2);  // Fatal in this function only
+    }
+
+    TEST(ExampleTest, StopsAfterSubroutineFailure)
+    {
+        Subroutine();
+        VerifyOrReturn(!HasFailure());  // Stop here if subroutine failed
+        // This line will not be reached if Subroutine() asserted
+        EXPECT_EQ(2, 2);
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Registering and building tests
+
+Add your test source files to a `chip_test_suite` target in a `BUILD.gn` file inside your module's `tests/` directory:
+
+```python
+chip_test_suite("tests") {
+    output_name = "libSomethingTests"
+
+    test_sources = [
+        "TestSomething.cpp",
+        "TestSomethingElse.cpp",
+    ]
+
+    sources = [
+        # Non-test support files (e.g., TestAccess headers)
+    ]
+
+    cflags = [ "-Wconversion" ]
+
+    public_deps = [
+        "${chip_root}/src/app/clusters/something-server",
+        "${chip_root}/src/lib/support",
+        "${chip_root}/src/lib/support/tests:pw_unit_test_support",
+    ]
+}
+```
+
+See [`src/lib/support/tests/BUILD.gn`](https://github.com/project-chip/connectedhomeip/blob/master/src/lib/support/tests/BUILD.gn) for a complete example.
+
+## Compiling and running tests
+
+<Steps>
+  <Step title="Build all tests">
+    ```bash
+    ./gn_build.sh
+    ```
+
+    This compiles all registered test suites and runs them. Any new `chip_test_suite` target is included automatically.
+  </Step>
+  <Step title="Find compiled test binaries">
+    Test binaries are placed in:
+
+    ```
+    out/debug/<host_compiler>/tests/
+    # Example:
+    out/debug/linux_x64_clang/tests/
+    ```
+  </Step>
+  <Step title="Run a specific test binary">
+    ```bash
+    ./out/debug/linux_x64_clang/tests/libSomethingTests
+    ```
+
+    Run with a filter to select specific test functions:
+
+    ```bash
+    ./out/debug/linux_x64_clang/tests/libSomethingTests \
+      --gtest_filter=OnOffTest.TurningOnNotifiesDelegate
+    ```
+  </Step>
+  <Step title="Debug a failing test">
+    The compiled binary can be run directly through standard tools:
+
+    ```bash
+    gdb ./out/debug/linux_x64_clang/tests/libSomethingTests
+    valgrind ./out/debug/linux_x64_clang/tests/libSomethingTests
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  Unit tests are included in CI automatically when they are in a `chip_test_suite` target. You do not need to add them to any CI configuration file manually — `./gn_build.sh` handles discovery.
+</Note>
+
+## Comparison with integration tests
+
+| | Unit tests | Integration tests |
+|-|------------|-------------------|
+| Speed | Milliseconds | Seconds to minutes |
+| Requires a device | No | Yes |
+| Tests the whole stack | No | Yes |
+| Error injection | Easy | Hard |
+| CI registration | Automatic via BUILD.gn | Manual (YAML dir or tests.yaml) |
+| Language | C++ | Python or YAML |

@@ -1,0 +1,244 @@
+---
+title: "Cluster IDs"
+description: "Reference for Matter cluster IDs — how they are assigned, the range of standard vs manufacturer-specific clusters, and a complete table of all clusters defined in the Matter specification and the ZAP tool."
+---
+
+## What are Cluster IDs?
+
+A **cluster** in Matter is a collection of related attributes, commands, and events that together model a specific piece of device functionality. Every cluster has a numeric **cluster ID** assigned by the Connectivity Standards Alliance (CSA) as part of the Matter specification. These IDs uniquely identify a cluster across all devices and fabrics.
+
+Cluster IDs are 32-bit values. The range is divided into:
+
+| Range | Description |
+|---|---|
+| `0x0000`–`0x7FFF` | Standard clusters defined in the Matter specification |
+| `0xFC00`–`0xFFFE` | Manufacturer-specific clusters (MSC) — vendor-allocated |
+| `0xFFF1FC00`–`0xFFF1FFFF` | SDK internal / test clusters (e.g., `UnitTesting`, `FaultInjection`) |
+
+<Warning>
+Manufacturer-specific cluster IDs in the range `0xFC00`–`0xFFFE` are not interoperable between vendors. Devices from different manufacturers using the same MSC ID will not interoperate. Standard clusters should be used wherever the specification defines equivalent functionality.
+</Warning>
+
+## Where Cluster IDs are Defined
+
+Cluster IDs and their data models are defined in XML files under:
+
+```
+src/app/zap-templates/zcl/data-model/chip/
+```
+
+Each cluster has its own XML file (e.g., `on-off-cluster.xml`, `thermostat-cluster.xml`). The mapping from cluster name to source files is maintained in:
+
+```
+src/app/zap-templates/zcl/zcl.json
+```
+
+The ZAP tool reads these XML files to populate the cluster list in its GUI. The list of clusters known to ZAP (with decimal and hex IDs) is auto-generated into:
+
+```
+docs/ids_and_codes/zap_clusters.md
+```
+
+The authoritative list of spec-certified clusters (with certification status per Matter revision) is auto-generated into:
+
+```
+docs/ids_and_codes/spec_clusters.md
+```
+
+## Key Standard Clusters
+
+The following clusters are foundational to most Matter devices:
+
+| ID (Hex) | ID (Dec) | Name | PICS Code | Description |
+|---|---|---|---|---|
+| `0x0003` | 3 | Identify | I | Triggers a device to identify itself (e.g., blink an LED) |
+| `0x0004` | 4 | Groups | G | Group membership management |
+| `0x0006` | 6 | On/Off | OO | Toggle on/off state |
+| `0x0008` | 8 | Level Control | LVL | Dimming / level adjustment |
+| `0x001D` | 29 | Descriptor | DESC | Endpoint descriptor — lists device types and clusters |
+| `0x001E` | 30 | Binding | BIND | Binds a client cluster to a target |
+| `0x001F` | 31 | Access Control | ACL | Access control list management |
+| `0x0028` | 40 | Basic Information | BINFO | Device identity, vendor, software version |
+| `0x0029` | 41 | OTA Software Update Provider | OTAP | OTA image provider |
+| `0x002A` | 42 | OTA Software Update Requestor | OTAR | OTA update client |
+| `0x002F` | 47 | Power Source | PS | Battery / power source information |
+| `0x0030` | 48 | General Commissioning | CGEN | Commissioning workflow |
+| `0x0031` | 49 | Network Commissioning | CNET | Wi-Fi / Thread network provisioning |
+| `0x0033` | 51 | General Diagnostics | DGGEN | Device diagnostics |
+| `0x003C` | 60 | Administrator Commissioning | CADMIN | Open commissioning window |
+| `0x003E` | 62 | Operational Credentials | OPCREDS | NOC and fabric management |
+| `0x003F` | 63 | Group Key Management | GRPKEY | Group key distribution |
+| `0x0045` | 69 | Boolean State | BOOL | Binary contact sensor state |
+| `0x0101` | 257 | Door Lock | DRLK | Lock/unlock, PIN codes |
+| `0x0102` | 258 | Window Covering | WNCV | Blinds, shades, curtains |
+| `0x0200` | 512 | Pump Configuration and Control | PCC | Pump speed and state |
+| `0x0201` | 513 | Thermostat | TSTAT | Heating/cooling setpoints |
+| `0x0202` | 514 | Fan Control | FAN | Fan speed and mode |
+| `0x0300` | 768 | Color Control | CC | Hue, saturation, color temperature |
+| `0x0400` | 1024 | Illuminance Measurement | ILL | Lux sensor |
+| `0x0402` | 1026 | Temperature Measurement | TMP | Temperature sensor |
+| `0x0405` | 1029 | Relative Humidity Measurement | RH | Humidity sensor |
+| `0x0406` | 1030 | Occupancy Sensing | OCC | Motion / occupancy detection |
+
+## Spec Clusters by Certification Status
+
+The Matter specification has evolved across multiple revisions. The table below shows certification status (`C` = certifiable, `P` = provisional) for important clusters across key spec versions:
+
+<Accordion title="Core clusters — certification across spec versions">
+| ID (Hex) | Name | 1.0 | 1.1 | 1.2 | 1.3 | 1.4 |
+|---|---|---|---|---|---|---|
+| `0x0003` | Identify | C | C | C | C | C |
+| `0x0004` | Groups | C | C | C | C | C |
+| `0x0006` | On/Off | C | C | C | C | C |
+| `0x0008` | Level Control | C | C | C | C | C |
+| `0x001D` | Descriptor | C | C | C | C | C |
+| `0x001E` | Binding | C | C | C | C | C |
+| `0x001F` | Access Control | C | C | C | C | C |
+| `0x0028` | Basic Information | C | C | C | C | C |
+| `0x002F` | Power Source | C | C | C | C | C |
+| `0x0030` | General Commissioning | C | C | C | C | C |
+| `0x0031` | Network Commissioning | C | C | C | C | C |
+| `0x0033` | General Diagnostics | C | C | C | C | C |
+| `0x003E` | Operational Credentials | C | C | C | C | C |
+| `0x003F` | Group Key Management | C | C | C | C | C |
+| `0x0046` | ICD Management |   |   | C | C | C |
+| `0x0101` | Door Lock | C | C | C | C | C |
+| `0x0102` | Window Covering | C | C | C | C | C |
+| `0x0201` | Thermostat | C | C | C | C | C |
+| `0x0300` | Color Control | C | C | C | C | C |
+</Accordion>
+
+<Accordion title="Smart home appliance clusters (added in spec 1.2+)">
+| ID (Hex) | Name | 1.2 | 1.3 | 1.4 |
+|---|---|---|---|---|
+| `0x0051` | Laundry Washer Mode | C | C | C |
+| `0x0053` | Laundry Washer Controls | C | C | C |
+| `0x0054` | RVC Run Mode | C | C | C |
+| `0x0055` | RVC Clean Mode | C | C | C |
+| `0x0059` | Dishwasher Mode | C | C | C |
+| `0x005B` | Air Quality | C | C | C |
+| `0x005C` | Smoke CO Alarm | C | C | C |
+| `0x0060` | Operational State | C | C | C |
+| `0x0071` | HEPA Filter Monitoring | C | C | C |
+| `0x0072` | Activated Carbon Filter Monitoring | C | C | C |
+</Accordion>
+
+<Accordion title="Energy management clusters (added in spec 1.3+)">
+| ID (Hex) | Name | 1.3 | 1.4 |
+|---|---|---|---|
+| `0x0090` | Electrical Power Measurement | C | C |
+| `0x0091` | Electrical Energy Measurement | C | C |
+| `0x0098` | Device Energy Management | P | C |
+| `0x0099` | Energy EVSE | C | C |
+| `0x009C` | Power Topology | C | C |
+| `0x009D` | Energy EVSE Mode | C | C |
+</Accordion>
+
+## Full ZAP Cluster List
+
+The following is the complete set of clusters currently defined in the ZAP tool (auto-generated from `src/controller/data_model/controller-clusters.matter`):
+
+<Accordion title="Full ZAP cluster list">
+| ID (Dec) | ID (Hex) | Name |
+|---|---|---|
+| 3 | `0x03` | Identify |
+| 4 | `0x04` | Groups |
+| 6 | `0x06` | OnOff |
+| 8 | `0x08` | LevelControl |
+| 28 | `0x1C` | PulseWidthModulation |
+| 29 | `0x1D` | Descriptor |
+| 30 | `0x1E` | Binding |
+| 31 | `0x1F` | AccessControl |
+| 37 | `0x25` | Actions |
+| 40 | `0x28` | BasicInformation |
+| 41 | `0x29` | OtaSoftwareUpdateProvider |
+| 42 | `0x2A` | OtaSoftwareUpdateRequestor |
+| 43 | `0x2B` | LocalizationConfiguration |
+| 44 | `0x2C` | TimeFormatLocalization |
+| 45 | `0x2D` | UnitLocalization |
+| 46 | `0x2E` | PowerSourceConfiguration |
+| 47 | `0x2F` | PowerSource |
+| 48 | `0x30` | GeneralCommissioning |
+| 49 | `0x31` | NetworkCommissioning |
+| 50 | `0x32` | DiagnosticLogs |
+| 51 | `0x33` | GeneralDiagnostics |
+| 52 | `0x34` | SoftwareDiagnostics |
+| 53 | `0x35` | ThreadNetworkDiagnostics |
+| 54 | `0x36` | WiFiNetworkDiagnostics |
+| 55 | `0x37` | EthernetNetworkDiagnostics |
+| 56 | `0x38` | TimeSynchronization |
+| 57 | `0x39` | BridgedDeviceBasicInformation |
+| 59 | `0x3B` | Switch |
+| 60 | `0x3C` | AdministratorCommissioning |
+| 62 | `0x3E` | OperationalCredentials |
+| 63 | `0x3F` | GroupKeyManagement |
+| 64 | `0x40` | FixedLabel |
+| 65 | `0x41` | UserLabel |
+| 69 | `0x45` | BooleanState |
+| 70 | `0x46` | IcdManagement |
+| 71 | `0x47` | Timer |
+| 80 | `0x50` | ModeSelect |
+| 81 | `0x51` | LaundryWasherMode |
+| 84 | `0x54` | RvcRunMode |
+| 85 | `0x55` | RvcCleanMode |
+| 91 | `0x5B` | AirQuality |
+| 92 | `0x5C` | SmokeCoAlarm |
+| 96 | `0x60` | OperationalState |
+| 97 | `0x61` | RvcOperationalState |
+| 98 | `0x62` | ScenesManagement |
+| 128 | `0x80` | BooleanStateConfiguration |
+| 129 | `0x81` | ValveConfigurationAndControl |
+| 144 | `0x90` | ElectricalPowerMeasurement |
+| 145 | `0x91` | ElectricalEnergyMeasurement |
+| 152 | `0x98` | DeviceEnergyManagement |
+| 153 | `0x99` | EnergyEvse |
+| 156 | `0x9C` | PowerTopology |
+| 257 | `0x101` | DoorLock |
+| 258 | `0x102` | WindowCovering |
+| 512 | `0x200` | PumpConfigurationAndControl |
+| 513 | `0x201` | Thermostat |
+| 514 | `0x202` | FanControl |
+| 516 | `0x204` | ThermostatUserInterfaceConfiguration |
+| 768 | `0x300` | ColorControl |
+| 769 | `0x301` | BallastConfiguration |
+| 1024 | `0x400` | IlluminanceMeasurement |
+| 1026 | `0x402` | TemperatureMeasurement |
+| 1027 | `0x403` | PressureMeasurement |
+| 1028 | `0x404` | FlowMeasurement |
+| 1029 | `0x405` | RelativeHumidityMeasurement |
+| 1030 | `0x406` | OccupancySensing |
+| 1036 | `0x40C` | CarbonMonoxideConcentrationMeasurement |
+| 1037 | `0x40D` | CarbonDioxideConcentrationMeasurement |
+| 1283 | `0x503` | WakeOnLan |
+| 1284 | `0x504` | Channel |
+| 1285 | `0x505` | TargetNavigator |
+| 1286 | `0x506` | MediaPlayback |
+| 1287 | `0x507` | MediaInput |
+| 1288 | `0x508` | LowPower |
+| 1289 | `0x509` | KeypadInput |
+| 1290 | `0x50A` | ContentLauncher |
+| 1291 | `0x50B` | AudioOutput |
+| 1292 | `0x50C` | ApplicationLauncher |
+| 1293 | `0x50D` | ApplicationBasic |
+| 1294 | `0x50E` | AccountLogin |
+| 1360 | `0x550` | ZoneManagement |
+| 1361 | `0x551` | CameraAvStreamManagement |
+| 1363 | `0x553` | WebRTCTransportProvider |
+| 1364 | `0x554` | WebRTCTransportRequestor |
+| 1366 | `0x556` | Chime |
+| 1872 | `0x750` | EcosystemInformation |
+| 1873 | `0x751` | CommissionerControl |
+| 4294048773 | `0xFFF1FC05` | UnitTesting _(SDK internal)_ |
+| 4294048774 | `0xFFF1FC06` | FaultInjection _(SDK internal)_ |
+| 4294048800 | `0xFFF1FC20` | SampleMei _(SDK internal)_ |
+</Accordion>
+
+<Tip>
+To regenerate the ZAP cluster list, run:
+```bash
+./scripts/codegen.py \
+    --output-dir docs \
+    --generator summary-markdown \
+    src/controller/data_model/controller-clusters.matter
+```
+</Tip>

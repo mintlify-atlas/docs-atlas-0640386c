@@ -1,0 +1,303 @@
+---
+title: "Writing clusters"
+description: "Step-by-step guide to creating a new Matter cluster: XML definition, C++ implementation, build system integration, and unit testing."
+---
+
+A Matter cluster encapsulates a coherent set of attributes, commands, and events on a device endpoint. This guide walks through the full process of writing a new "code-driven" cluster in the Matter SDK.
+
+<Note>
+  All source paths below are relative to the root of the `connectedhomeip` repository.
+</Note>
+
+## Overview
+
+<Steps>
+  <Step title="Define the cluster XML">
+    Generate or hand-edit the cluster definition in `src/app/zap-templates/zcl/data-model/chip/`.
+  </Step>
+  <Step title="Run code generation">
+    Regenerate all ZAP-produced files so the new cluster is visible to the rest of the SDK.
+  </Step>
+  <Step title="Implement in C++">
+    Write the server-side cluster logic in `src/app/clusters/<cluster-directory>/`.
+  </Step>
+  <Step title="Register with the build system">
+    Add entries to `BUILD.gn`, `zap_cluster_list.json`, and the codegen integration files.
+  </Step>
+  <Step title="Write unit tests">
+    Add tests under `src/app/clusters/<cluster-name>/tests/` using `chip::Testing::ClusterTester`.
+  </Step>
+</Steps>
+
+---
+
+## Part 1: Cluster definition (XML)
+
+Clusters are defined in XML files located at `src/app/zap-templates/zcl/data-model/chip/`. The XML is the source of truth for the cluster's attributes, commands, events, enums, and structs; the C++ headers and generated glue code are all derived from it.
+
+The preferred way to create or update a cluster XML is to use [Alchemy](https://github.com/project-chip/alchemy) to parse the specification's AsciiDoc source. Manual XML edits are discouraged because they are error-prone.
+
+Once your XML is ready, regenerate all ZAP output:
+
+```bash
+./scripts/run_in_build_env.sh 'scripts/tools/zap_regen_all.py'
+```
+
+If you only need to regenerate the `app-common` portion:
+
+```bash
+./scripts/tools/zap/generate.py \
+  -t src/app/common/templates/templates.json \
+  -o zzz_generated/app-common/app-common/zap-generated \
+  src/controller/data_model/controller-clusters.zap
+```
+
+After running code generation, register your cluster XML in these files:
+
+1. `src/app/zap-templates/zcl/zcl.json`
+2. `src/app/zap-templates/zcl/zcl-with-test-extensions.json`
+3. `.github/workflows/tests.yaml`
+4. `scripts/rules.matterlint`
+5. `src/controller/python/matter/clusters/__init__.py`
+
+For derived clusters (e.g., mode-base), you must also add your cluster code to the base cluster XML:
+
+```xml
+<struct name="ModeOptionStruct">
+  <cluster code="0x0051"/> <!-- Laundry Washer Mode -->
+  <cluster code="0xYOUR_CLUSTER_ID"/>
+</struct>
+```
+
+---
+
+## Part 2: C++ implementation
+
+### File structure and naming conventions
+
+Create a directory at `src/app/clusters/<cluster-directory>/`. The directory name and file names follow these conventions:
+
+| Item | Convention |
+|------|------------|
+| Directory | `cluster-name-server` |
+| Header / implementation | `ClusterNameServer.h` / `ClusterNameServer.cpp` |
+| Codegen integration | `CodegenIntegration.cpp` |
+| Build files | `BUILD.gn`, `app_config_dependent_sources.gni`, `app_config_dependent_sources.cmake` |
+| Unit tests | `tests/` subdirectory |
+
+The directory-to-cluster mapping is defined in `src/app/zap_cluster_list.json` under the `ServerDirectories` key, using the `UPPER_SNAKE_CASE` cluster define:
+
+```json
+"ServerDirectories": {
+  "MY_NEW_CLUSTER": ["my-new-cluster-server"]
+}
+```
+
+### Recommended implementation pattern
+
+For optimal flash and RAM use on constrained devices, implement a **combined** pattern: put the cluster logic, data storage, and `ServerClusterInterface` in a single class that derives from `DefaultServerCluster`. This avoids the virtual-function translation overhead of the legacy modular approach.
+
+<Tip>
+  The [Basic Information cluster](https://github.com/project-chip/connectedhomeip/tree/master/src/app/clusters/basic-information) is a canonical example of the combined implementation pattern.
+</Tip>
+
+<Warning>
+  The legacy `ClusterLogic` / `ClusterImplementation` split is discouraged for new clusters. It adds measurable flash and RAM overhead.
+</Warning>
+
+### Attribute accessors
+
+Provide getter and setter methods for every attribute so application code can interact with cluster state without reaching into internals.
+
+```cpp
+// Getter — return by value to avoid lifetime issues
+uint8_t GetCurrentSensitivityLevel() const { return mCurrentSensitivityLevel; }
+
+// Setter — validate, guard no-ops, call delegate, commit, then notify
+CHIP_ERROR SetCurrentSensitivityLevel(uint8_t level)
+{
+    VerifyOrReturnError(level < mSupportedSensitivityLevels,
+                        CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    // Guard no-op writes — must NOT trigger notifications or delegate callbacks
+    VerifyOrReturnValue(mCurrentSensitivityLevel != level, CHIP_NO_ERROR);
+
+    if (mDelegate != nullptr)
+    {
+        VerifyOrReturnError(mDelegate->OnCurrentSensitivityLevelChanged(level),
+                            CHIP_ERROR_INCORRECT_STATE);
+    }
+
+    mCurrentSensitivityLevel = level;
+    NotifyAttributeChanged(CurrentSensitivityLevel::Id);
+    return CHIP_NO_ERROR;
+}
+```
+
+### Attribute change notifications
+
+Subscriptions require the cluster to mark attributes dirty whenever their value changes. Use `NotifyAttributeChanged` (available via `ServerClusterContext`) or the `NotifyAttributeChangedIfSuccess` helper for write paths:
+
+```cpp
+DataModel::ActionReturnStatus SomeCluster::WriteAttribute(
+    const DataModel::WriteAttributeRequest & request,
+    AttributeValueDecoder & decoder)
+{
+    // Delegate to WriteImpl. On success, notify the attribute changed.
+    return NotifyAttributeChangedIfSuccess(request.path.mAttributeId,
+                                          WriteImpl(request, decoder));
+}
+```
+
+When a write is a no-op (new value equals existing value), return `ActionReturnStatus::FixedStatus::kWriteSuccessNoOp` so that no notification is sent:
+
+```cpp
+VerifyOrReturnValue(mValue != newValue,
+                    ActionReturnStatus::FixedStatus::kWriteSuccessNoOp);
+```
+
+### Delegate/driver pattern
+
+Provide an optional `Driver` (or `Delegate`) interface with per-attribute `On<AttributeName>Changed` callbacks. These are pre-write hooks invoked after spec validation and the no-op guard but before the value is committed. Returning `false` vetoes the change.
+
+```cpp
+// boolean-state-configuration-delegate.h (example)
+virtual bool OnCurrentSensitivityLevelChanged(uint8_t newValue) { return true; }
+virtual bool OnAlarmsActiveChanged(chip::BitMask<AlarmModeBitmap> newValue) { return true; }
+virtual bool OnAlarmsSuppressedChanged(chip::BitMask<AlarmModeBitmap> newValue) { return true; }
+virtual bool OnAlarmsEnabledChanged(chip::BitMask<AlarmModeBitmap> newValue) { return true; }
+virtual bool OnSensorFaultChanged(chip::BitMask<SensorFaultBitmap> newValue) { return true; }
+```
+
+Default implementations return `true` so applications only override what they need.
+
+### Persistent storage
+
+- **Scalar attributes:** use `AttributePersistence` from `src/app/persistence/AttributePersistence.h`. The `ServerClusterContext` provides an `AttributePersistenceProvider`.
+- **Non-attribute data:** use the `PersistentStorageDelegate` available from the same context.
+
+---
+
+## Part 3: Build system integration
+
+### BUILD.gn
+
+Create a `source_set` target named after the cluster directory. This name is referenced automatically by `src/app/chip_data_model.gni`:
+
+```gn
+# src/app/clusters/my-new-cluster-server/BUILD.gn
+import("//build_overrides/build.gni")
+import("//build_overrides/chip.gni")
+
+source_set("my-new-cluster-server") {
+  sources = [
+    "MyNewClusterServer.cpp",
+    "MyNewClusterServer.h",
+  ]
+  public_deps = [
+    "${chip_root}/src/app:app",
+    "${chip_root}/src/lib/core",
+  ]
+}
+```
+
+### Codegen integration files
+
+Two additional build files list which sources must be compiled alongside the application's generated Ember configuration:
+
+<CodeGroup>
+
+```gni app_config_dependent_sources.gni
+# Lists sources that must be compiled with the application-specific
+# code-generated config (e.g. endpoint_config.h).
+app_config_dependent_sources = [ "CodegenIntegration.cpp" ]
+```
+
+```cmake app_config_dependent_sources.cmake
+# Same as the .gni file, plus any deps that GN pulls in but CMake does not.
+TARGET_SOURCES(
+  ${APP_TARGET}
+  PRIVATE
+    "${CLUSTER_DIR}/CodegenIntegration.cpp"
+    "${CLUSTER_DIR}/MyNewClusterServer.cpp"
+    "${CLUSTER_DIR}/MyNewClusterServer.h"
+)
+```
+
+</CodeGroup>
+
+### CodegenIntegration.cpp
+
+This file bridges the statically generated code with your C++ implementation:
+
+1. Include the generated static configuration header: `<app/static-cluster-config/my-new-cluster.h>`
+2. Implement `MatterMyNewClusterClusterInitCallback(EndpointId)` and `MatterMyNewClusterClusterShutdownCallback(EndpointId)`.
+3. Add your cluster to the `CodeDrivenClusters` array in `src/app/common/templates/config-data.yaml`.
+4. In `src/app/zap-templates/zcl/zcl.json` and `zcl-with-test-extensions.json`, add all non-list attributes to `attributeAccessInterfaceAttributes` so Ember does not allocate storage for them.
+5. Re-run `zap_regen_all.py`.
+
+---
+
+## Part 4: Unit tests
+
+Tests live in `src/app/clusters/<cluster-name>/tests/`. Use `chip::Testing::ClusterTester`:
+
+```cpp
+#include <app/clusters/testing/ClusterTester.h>
+#include "MyNewClusterServer.h"
+
+class MockDriver : public MyNewClusterServer::Driver
+{
+public:
+    bool OnCurrentSensitivityLevelChanged(uint8_t) override { return mAccept; }
+    bool mAccept = true;
+};
+
+TEST(MyNewCluster, ReadAttributeReturnsDefault)
+{
+    MockDriver driver;
+    MyNewClusterServer cluster(&driver);
+    chip::Testing::ClusterTester tester(&cluster);
+
+    // Verify attribute list is registered before reading
+    auto result = tester.ReadAttribute<uint8_t>(
+        MyNewCluster::Attributes::CurrentSensitivityLevel::Id);
+    EXPECT_EQ(result, 0u);
+}
+
+TEST(MyNewCluster, NoOpWriteDoesNotMarkDirty)
+{
+    MockDriver driver;
+    MyNewClusterServer cluster(&driver);
+    chip::Testing::ClusterTester tester(&cluster);
+
+    tester.WriteAttribute(MyNewCluster::Attributes::CurrentSensitivityLevel::Id, 0u);
+    EXPECT_TRUE(tester.GetDirtyList().empty());
+}
+```
+
+Key areas to test:
+
+- `Attributes()` and `AcceptedCommands()` return correct metadata.
+- Read operations return values matching the mock state.
+- Write operations with a vetoing delegate return `Protocols::InteractionModel::Status::Failure`.
+- No-op writes do not appear in `tester.GetDirtyList()`.
+- Feature-flag combinations produce the correct attribute and command subsets.
+
+---
+
+## Part 5: Integration testing
+
+After unit tests pass:
+
+1. **Add to an example app.** The `all-clusters-app` is the standard integration target. Enable your cluster in its `.zap` file using the ZAP GUI tool.
+2. **Manual validation.** Use `chip-tool` or `matter-repl` to read attributes, invoke commands, and verify responses.
+3. **Automated integration tests.** Add YAML tests under `src/app/tests/suites/certification/` (simple cases) or Python tests under `src/python_testing/` (complex cases). Register them in `src/app/tests/suites/ciTests.json` and `.github/workflows/tests.yaml`.
+
+<CardGroup cols={2}>
+  <Card title="Device types" href="/guides/device-types">
+    Learn how device types compose clusters onto endpoints and how to define a custom device type.
+  </Card>
+  <Card title="Access control" href="/guides/access-control">
+    Understand how the Access Control Cluster governs which operations your cluster allows.
+  </Card>
+</CardGroup>

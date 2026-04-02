@@ -1,0 +1,326 @@
+---
+title: "Silicon Labs (EFR32 / SiWx917)"
+description: "Build Matter examples for Silicon Labs EFR32MG24, EFR32MG12, and SiWx917 platforms. Covers the gn_silabs_example.sh build script, Thread and Wi-Fi variants, flashing with Simplicity Commander, and debugging with SEGGER RTT."
+---
+
+Silicon Labs EFR32 microcontrollers (and the SiWx917 SoC) are production-grade Matter platforms with certified OpenThread and Wi-Fi stacks. The Matter SDK provides the `gn_silabs_example.sh` build script, which wraps GN / Ninja and handles platform-specific build argument boilerplate.
+
+<Note>
+Silicon Laboratories maintains a separate, frequently-released GitHub repository with thoroughly tested Matter builds and additional sample applications: [SiliconLabsSoftware/matter_sdk](https://github.com/SiliconLabsSoftware/matter_sdk/tags). Developers targeting production use are encouraged to start there.
+</Note>
+
+## Supported hardware
+
+The following EFR32MG24 boards are tested with the main connectedhomeip repository:
+
+| Board | Kit | RF power |
+|---|---|---|
+| BRD2601B | SLWSTK6000B Wireless Starter Kit | 2.4 GHz @ 10 dBm |
+| BRD2703A | SLWSTK6000B Wireless Starter Kit | 2.4 GHz @ 10 dBm |
+| BRD4186A | SLWSTK6006A Wireless Starter Kit | 2.4 GHz @ 10 dBm |
+| BRD4186C | SLWSTK6006A Wireless Starter Kit | 2.4 GHz @ 10 dBm |
+| BRD4187A | SLWSTK6006A Wireless Starter Kit | 2.4 GHz @ 20 dBm |
+| BRD4187C | SLWSTK6006A Wireless Starter Kit | 2.4 GHz @ 20 dBm |
+| BRD2703A | MG24 Explorer Kit | — |
+| BRD2704A | SparkFun Thing Plus MGM240P | — |
+
+For the full and up-to-date list of supported hardware, see the [Silicon Labs Matter hardware requirements](https://docs.silabs.com/matter/latest/matter-prerequisites/hardware-requirements).
+
+## Software requirements
+
+- **ARM GCC Toolchain 12.2 Rel1** — The bootstrap script installs this automatically on most hosts. To install manually: [GNU Arm Embedded Toolchain Downloads](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads).
+- **Simplicity Commander** — Required for flashing `.s37` / `.rps` binaries. Download from the [Silicon Labs MCU programming options page](https://www.silabs.com/mcu/programming-options). Add `commander` to your `$PATH`.
+- **SEGGER J-Link Software** — Required for RTT logging and on-chip debugging. Download from [segger.com/downloads/jlink](https://www.segger.com/downloads/jlink/#J-LinkSoftwareAndDocumentationPack).
+
+On Linux, grant your user access to the J-Link tty device:
+
+```bash
+sudo usermod -a -G dialout ${USER}
+```
+
+On macOS, Simplicity Commander is located inside `Commander.app/Contents/MacOS/`.
+
+## Setting up the environment
+
+<Steps>
+  <Step title="Install build dependencies">
+    ```bash
+    # Linux
+    sudo apt-get install git ninja-build
+
+    # macOS
+    brew install ninja
+    ```
+  </Step>
+
+  <Step title="Bootstrap the Matter environment">
+    ```bash
+    cd connectedhomeip
+    source scripts/bootstrap.sh
+    ```
+  </Step>
+</Steps>
+
+## Building
+
+The canonical build script for Silabs targets is `scripts/examples/gn_silabs_example.sh`. The command structure is:
+
+```bash
+./scripts/examples/gn_silabs_example.sh \
+  <path_to_sample_app> \
+  <output_directory> \
+  <board> \
+  [args...]
+```
+
+Run the script without arguments to see the full help output, including the list of supported boards and macros.
+
+### OpenThread (Thread SoC) — default
+
+```bash
+./scripts/examples/gn_silabs_example.sh \
+  ./examples/lighting-app/silabs/ \
+  ./out/lighting-app \
+  BRD4187C
+```
+
+### Wi-Fi with SiWx917 NCP co-processor
+
+```bash
+./scripts/examples/gn_silabs_example.sh \
+  examples/lighting-app/silabs/ \
+  out/lighting-app_siwx917 \
+  BRD4187C \
+  use_external_flash=false \
+  sl_matter_enable_siwx_ble=true \
+  --wifi SiWx917
+```
+
+### Wi-Fi with WF200 NCP co-processor
+
+```bash
+./scripts/examples/gn_silabs_example.sh \
+  examples/lighting-app/silabs/ \
+  out/lighting-app_wf200 \
+  BRD4187C \
+  --wifi wf200
+```
+
+### Intermittently Connected Device (ICD / sleepy)
+
+```bash
+./scripts/examples/gn_silabs_example.sh \
+  ./examples/lighting-app/silabs/ \
+  ./out/lighting-app_ICD \
+  BRD4187C \
+  --icd
+```
+
+### With Pigweed RPC server
+
+```bash
+./scripts/examples/gn_silabs_example.sh \
+  examples/lighting-app/silabs/ \
+  out/lighting_app_rpc \
+  BRD4187C \
+  'import("//with_pw_rpc.gni")'
+```
+
+### Building directly with GN/Ninja
+
+For finer control over the build, invoke GN and Ninja directly:
+
+```bash
+cd examples/lighting-app/silabs
+source third_party/connectedhomeip/scripts/activate.sh
+export SILABS_BOARD=BRD4187C
+gn gen out/debug
+ninja -C out/debug
+```
+
+ICD build with GN arguments:
+
+```bash
+gn gen out/debug \
+  --args='SILABS_BOARD="BRD4187C" enable_sleepy_device=true chip_openthread_ftd=false'
+ninja -C out/debug
+```
+
+## Build script macros and GN arguments
+
+The `gn_silabs_example.sh` script accepts two kinds of arguments: **macros** (processed by the script) and **GN arguments** (passed through to the build system).
+
+### Macro reference
+
+| Macro | Description |
+|---|---|
+| `--wifi SiWx917` | Configure as Wi-Fi device using SiWx917 NCP |
+| `--wifi wf200` | Configure as Wi-Fi device using WF200 NCP |
+| `--icd` | Configure as Intermittently Connected Device |
+| `--low-power` | Most power-efficient ICD build (no LCD, no shell, no debug logs) |
+| `--chip_enable_wifi_ipv4` | Enable IPv4 on Wi-Fi builds |
+| `--clean` | Clean the output directory before building |
+| `--additional_data_advertising` | Enable additional data advertising and rotating device ID |
+| `--use_ot_lib` | Build with Silabs-certified OpenThread libraries |
+| `--use_ot_coap_lib` | Build with Silabs-certified OpenThread CoAP libraries |
+| `--release` | Strip all logs and debug features; smallest image size |
+| `--bootloader` | Bundle the bootloader with the built image |
+| `--uart_log` | Forward logs to UART instead of SEGGER RTT |
+
+### GN argument reference
+
+| GN argument | Description | Default |
+|---|---|---|
+| `chip_build_libshell` | Enable the Matter shell CLI | `false` |
+| `chip_openthread_ftd` | Full Thread Device (`true`) or MTD (`false`) | `true` |
+| `efr32_sdk_root` | Path to alternate Gecko SDK | `./third_party/silabs/gecko_sdk` |
+| `enable_heap_monitoring` | Log memory usage at runtime | `false` |
+| `enable_openthread_cli` | Enable OpenThread CLI | `true` |
+| `kvs_max_entries` | Maximum KVS entries in NVM (30–255) | `255` |
+| `chip_enable_icd_server` | Configure as ICD (also set `chip_openthread_ftd=false`) | `false` |
+| `disable_lcd` | Disable LCD on boards that have one | `false` |
+| `show_qr_code` | Show commissioning QR code on LCD | `true` |
+| `is_debug` | Debug build with logging enabled | `true` |
+
+List all available GN arguments for a given output directory:
+
+```bash
+gn args --list out/lighting-app
+```
+
+## Supported sample applications
+
+The following examples in the main connectedhomeip repository support Silabs targets:
+
+<CardGroup cols={2}>
+  <Card title="Lighting App" icon="lightbulb" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/lighting-app/silabs">
+    Dimmable light bulb. The primary reference example for EFR32.
+  </Card>
+  <Card title="Light Switch App" icon="toggle-on" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/light-switch-app/silabs">
+    Matter light switch that binds to and controls lighting devices.
+  </Card>
+  <Card title="Lock App" icon="lock" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/lock-app/silabs">
+    Door lock accessory example.
+  </Card>
+  <Card title="Thermostat" icon="thermometer" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/thermostat/silabs">
+    Thermostat device type example.
+  </Card>
+</CardGroup>
+
+Additional applications (On-Off Plug, Multi Sensor, Platform App, Template) are available in the [SiliconLabsSoftware/matter_sdk](https://github.com/SiliconLabsSoftware/matter_sdk) repository.
+
+## Flashing
+
+After a successful build, a Python flash script is generated in the output directory:
+
+```
+matter-silabs-<sample_name>-example.flash.py
+```
+
+For example, the lighting app flash script is `matter-silabs-lighting-example.flash.py`.
+
+```bash
+# Flash with the generated script
+python3 out/lighting-app/matter-silabs-lighting-example.flash.py
+
+# Flash and verify
+python3 out/lighting-app/matter-silabs-lighting-example.flash.py \
+  --verify-application
+
+# Flash a specific device by serial number (when multiple boards are connected)
+python3 out/lighting-app/matter-silabs-lighting-example.flash.py \
+  --serialno 440069950
+
+# Erase and reflash
+python3 out/lighting-app/matter-silabs-lighting-example.flash.py \
+  --erase
+```
+
+<Warning>
+All EFR32 boards require a bootloader. Pre-built bootloader binaries are available on the [Matter Software Artifacts page](https://docs.silabs.com/matter/latest/matter-prerequisites/matter-artifacts#matter-bootloader-binaries). Flash the bootloader before (or alongside) the application.
+</Warning>
+
+### Flashing directly with Simplicity Commander
+
+```bash
+# EFR32 / MGM24 family (.s37 binary)
+commander flash out/lighting-app/matter-silabs-lighting-example.s37
+
+# SiWx917 SoC family (.rps binary)
+commander flash out/lighting-app/matter-silabs-lighting-example.rps
+
+# Erase device
+commander device masserase
+
+# Reset device
+commander device reset
+```
+
+### Flash script argument reference
+
+| Argument | Description |
+|---|---|
+| `--verbose` / `-v` | Report verbosely |
+| `--commander FILE` | Path to the `commander` executable |
+| `--device` / `-d` | Device family: `EFR32`, `MGM24`, or `917` |
+| `--serialno` / `-s` | Serial number for multi-board setups |
+| `--ip` / `-a` | IP address for network-connected boards |
+| `--erase` | Erase the full flash before programming |
+| `--application FILE` | Override the binary to flash |
+| `--reset` | Reset device after flashing |
+| `--skip-reset` | Do not reset after flashing |
+| `--verify-application` | Verify the image after flashing |
+
+## Viewing logs
+
+### SEGGER RTT (recommended)
+
+RTT is built in to the J-Link interface MCU on all WSTK development boards and provides bi-directional communication without a dedicated UART.
+
+```bash
+# Connect to the board
+JLinkExe -device EFR32MG24BXXXF1536 -speed 4000 -if SWD -autoconnect 1
+
+# In a second terminal, open the RTT viewer
+JLinkRTTClient
+```
+
+To forward logs to UART instead, add `--uart_log` to the build command.
+
+### Simplicity Studio RTT viewer
+
+If you use Simplicity Studio, the built-in RTT viewer is available under **Debug Adapters → RTT**.
+
+## Standard application behavior
+
+All Silabs sample apps share the following hardware interface:
+
+| Element | Description |
+|---|---|
+| **BTN0** (operation button) | Short press: cycle LCD screens. Long press (> 6 s): factory reset |
+| **BTN1** (application button) | Application-specific (e.g., toggle light) |
+| **Status LED** | Commissioning state: slow blink = advertising; fast blink = connected over BLE; solid = fully provisioned |
+| **Application LED** | Application-specific state (e.g., light on/off) |
+| **LCD QR code screen** | Displays the commissioning QR code (press BTN0 to cycle screens) |
+| **LCD status screen** | Shows fabric count, network connectivity, ICD status, Thread PANID |
+
+## Commissioning
+
+BLE advertising starts automatically on power-up. The commissioning QR code is displayed on the LCD and printed to the RTT log:
+
+```
+[SVR] Copy/paste the below URL in a browser to see the QR Code:
+[SVR] https://project-chip.github.io/connectedhomeip/qrcode.html?data=MT%3A6FCJ142C00KA0648G00
+```
+
+Commission using `chip-tool`:
+
+```bash
+# Thread commissioning
+./out/debug/chip-tool pairing ble-thread \
+  12345 hex:<operational-dataset> 20202021 3840
+
+# Wi-Fi commissioning (WF200 or SiWx917)
+./out/debug/chip-tool pairing ble-wifi \
+  12345 MY_SSID MY_PASSWORD 20202021 3840
+```

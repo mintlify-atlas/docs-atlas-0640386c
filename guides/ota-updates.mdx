@@ -1,0 +1,267 @@
+---
+title: "OTA updates"
+description: "How Matter's Over-the-Air (OTA) update mechanism works: OTA Provider and OTA Requestor roles, the AnnounceOTAProvider command, and a complete walkthrough using ota-provider-app and chip-tool."
+---
+
+Matter defines a standard Over-the-Air (OTA) software update mechanism that works across all device types and ecosystems. The update process is decentralized: a device (the **OTA Requestor**) queries a dedicated server (the **OTA Provider**) for new firmware and downloads it over an authenticated BDX (Bulk Data Exchange) session.
+
+---
+
+## Roles
+
+| Role | Description |
+|------|-------------|
+| **OTA Requestor** | The device that needs a firmware update. It initiates queries to the provider and applies the downloaded image. Runs the OTA Software Update Requestor cluster (cluster ID 0x002A). |
+| **OTA Provider** | The server that hosts firmware images and responds to query requests. Runs the OTA Software Update Provider cluster (cluster ID 0x0029). |
+
+Both the Requestor and Provider are identified by their **Node IDs** on the same Matter fabric.
+
+### Default node IDs used in this guide
+
+| Actor | Node ID |
+|---|:---:|
+| Device (OTA Requestor) | 1000 |
+| OTA Provider sample app | 2000 |
+| chip-tool controller | 112233 (default) |
+
+---
+
+## Update flow overview
+
+```
+chip-tool                OTA Provider (2000)        Device (1000)
+    │                          │                         │
+    │── commission provider ──►│                         │
+    │── commission device ─────────────────────────────►│
+    │                          │                         │
+    │── write ACL on provider ►│                         │
+    │                          │                         │
+    │── AnnounceOTAProvider ───────────────────────────►│
+    │                          │◄── QueryImage ──────────│
+    │                          │─── QueryImageResponse ─►│
+    │                          │◄── BDX transfer ────────│
+    │                          │─── image data ─────────►│
+    │                          │                         │── apply + reboot
+    │                          │                         │
+    │── read software-version ────────────────────────►│
+    │                          │         (new version) ──│
+```
+
+---
+
+## Prerequisites
+
+- A working Matter build environment (run `source scripts/activate.sh`).
+- A commissioned Matter device or example app that acts as the OTA Requestor.
+- An OTA image package file (`.ota`) built for your target device.
+- The `software_version` number embedded in the OTA image.
+
+---
+
+## Step 1: Build the required tools
+
+<Steps>
+  <Step title="Activate the build environment">
+    ```bash
+    source scripts/activate.sh
+    ```
+  </Step>
+  <Step title="Build chip-tool">
+    ```bash
+    ./scripts/examples/gn_build_example.sh examples/chip-tool out/chiptool
+    ```
+  </Step>
+  <Step title="Build the Linux OTA Provider app">
+    ```bash
+    ./scripts/examples/gn_build_example.sh \
+      examples/ota-provider-app/linux \
+      out/debug \
+      chip_config_network_layer_ble=false
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Step 2: Commission the OTA Requestor device
+
+Before an OTA can be performed, the target device must be commissioned into a Matter fabric.
+
+```bash
+# Pair the device using its manual pairing code
+./out/chiptool/chip-tool pairing code 1000 3497-011-2332
+```
+
+<Tip>
+  If the device prints a QR code, use the payload string directly:
+  ```bash
+  ./out/chiptool/chip-tool pairing code 1000 'MT:EXAMPLE-QR-CODE-PAYLOAD'
+  ```
+</Tip>
+
+After successful commissioning the device is reachable on the fabric with Node ID `1000`.
+
+---
+
+## Step 3: Start the OTA Provider app
+
+Open a **new terminal** and start the provider. It must be running before the device queries it.
+
+```bash
+# Activate the environment in the new terminal
+source scripts/activate.sh
+
+# Start the OTA provider app
+./out/debug/chip-ota-provider-app \
+  --filepath image.ota \
+  -q updateAvailable \
+  --KVS /tmp/chip_kvs_provider \
+  --secured-device-port 5541 \
+  --discriminator 1111 \
+  --passcode 1234-567-8901
+```
+
+| Flag | Purpose |
+|------|---------|
+| `--filepath` | Path to the `.ota` image file to serve |
+| `-q updateAvailable` | Always respond with `UpdateAvailable` to any query |
+| `--KVS` | Key-value store path for the provider's persistent data |
+| `--secured-device-port` | Listening port (avoids conflict with other local Matter apps) |
+| `--discriminator` | BLE/mDNS discriminator for commissioning |
+| `--passcode` | Pairing passcode |
+
+The provider is now running and waiting for queries.
+
+---
+
+## Step 4: Commission the OTA Provider and configure ACLs
+
+Return to your **original terminal** (where chip-tool is available).
+
+### 4.1 Commission the OTA Provider onto the fabric
+
+```bash
+./out/chiptool/chip-tool pairing onnetwork 2000 0451-082-8541
+```
+
+After commissioning, the provider is reachable as Node ID `2000` on the same fabric as the device.
+
+### 4.2 Write the ACL on the provider
+
+The device (OTA Requestor, Node ID `1000`) must have `Operate` privilege on the provider's OTA Software Update Provider cluster (cluster ID 41). Grant this by writing an ACL on the provider:
+
+```bash
+./out/chiptool/chip-tool accesscontrol write acl \
+  '[
+    {"privilege": 5, "authMode": 2,
+     "subjects": [112233], "targets": null},
+    {"fabricIndex": 1, "privilege": 3, "authMode": 2,
+     "subjects": [1000],
+     "targets": [{"cluster": 41, "endpoint": null, "deviceType": null}]}
+  ]' 2000 0
+```
+
+This grants:
+- `Administer` to chip-tool (`112233`) — so chip-tool retains control.
+- `Operate` on cluster 41 to the device (`1000`) — so the device can query the provider.
+
+---
+
+## Step 5: Trigger the update with AnnounceOTAProvider
+
+The most reliable way to initiate an update is to send the `AnnounceOTAProvider` command to the device. This simulates the provider announcing its availability and causes the device to immediately query for a new image.
+
+```bash
+./out/chiptool/chip-tool otasoftwareupdaterequestor announce-otaprovider \
+  2000 \   # Provider Node ID
+  0    \   # Provider Vendor ID (0 = wildcard)
+  2    \   # Announcement reason: 2 = kUrgentUpdateAvailable
+  0    \   # Metadata for requestor (0 = none)
+  1000 \   # Target device Node ID
+  0        # Target device endpoint
+```
+
+### Announcement reason values
+
+| Value | Name | Effect |
+|:-----:|------|--------|
+| 0 | `kSimpleAnnouncement` | Advisory notification |
+| 1 | `kUpdateAvailable` | A standard update is available |
+| 2 | `kUrgentUpdateAvailable` | Forces immediate query; most reliable for testing |
+
+---
+
+## Step 6: Monitor the update
+
+### OTA Provider terminal
+
+Watch for BDX transfer progress in the provider logs:
+
+```
+[BDX] OutputEvent type: BlockAckEOF
+[BDX] Transfer completed, got AckEOF
+```
+
+The final `AckEOFReceived` message confirms the device received the complete image.
+
+### Device console
+
+The device will log the query, image download progress, and then apply the update before rebooting:
+
+```
+[DL] OTA image downloaded, applying...
+[DL] Rebooting to apply OTA update
+```
+
+---
+
+## Step 7: Verify the update
+
+After the device reboots, check that the software version has changed.
+
+<CodeGroup>
+
+```bash Read SoftwareVersion (numeric)
+./out/chiptool/chip-tool basicinformation read software-version 1000 0
+```
+
+```bash Read SoftwareVersionString (human-readable)
+./out/chiptool/chip-tool basicinformation read software-version-string 1000 0
+```
+
+</CodeGroup>
+
+The returned value should match the version embedded in the `.ota` image you provided.
+
+<Note>
+  After reboot, the device may need to re-establish its CASE session. chip-tool handles this automatically on the next command.
+</Note>
+
+---
+
+## Troubleshooting
+
+### Device does not respond to AnnounceOTAProvider
+
+- Verify the ACL on the provider includes the device's Node ID with `Operate` privilege on cluster 41.
+- Confirm both the device and provider are commissioned on the **same fabric** (same chip-tool instance and storage directory).
+- Check that the provider app is still running in the second terminal.
+
+### BDX transfer stalls or restarts
+
+- Ensure no firewall rules are blocking the BDX transfer port.
+- Check that `--secured-device-port` on the provider does not conflict with other running Matter apps.
+
+### Version not updated after reboot
+
+- Verify that the `.ota` file was built for the correct target platform and contains a version number higher than the currently running firmware.
+- Check the device log for image validation errors before the reboot.
+
+<CardGroup cols={2}>
+  <Card title="Access control" href="/guides/access-control">
+    Understand how to configure ACLs so OTA Requestors can reach OTA Providers.
+  </Card>
+  <Card title="Fabric and multi-controller" href="/guides/fabric-and-multicontroller">
+    Commission multiple controllers and run OTA updates across fabrics.
+  </Card>
+</CardGroup>

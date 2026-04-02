@@ -1,0 +1,173 @@
+---
+title: "Data model"
+description: "How Matter represents devices as a hierarchy of nodes, endpoints, clusters, attributes, commands, and events."
+---
+
+The Matter data model defines the vocabulary and structure for describing device behavior. Every capability a device exposes — whether it is a light's on/off state, a thermostat's temperature reading, or a door lock's set of credentials — is expressed through this model. The application layer operates on these structures, and the Interaction Model layer provides the verbs to read, write, and invoke them.
+
+## Hierarchy overview
+
+Matter organizes device functionality in a four-level hierarchy:
+
+| Level | Description |
+|---|---|
+| **Node** | A single logical device on the network, identified by a 64-bit Node ID. One physical product (e.g., a smart plug) corresponds to one node. |
+| **Endpoint** | A numbered subdivision within a node. Endpoint 0 is always the root endpoint and hosts utility clusters mandatory for all nodes. Endpoint 1 and above represent discrete device features. |
+| **Cluster** | A collection of related attributes, commands, and events that model one functional area (e.g., On/Off, Level Control, Door Lock). |
+| **Attribute / Command / Event** | The leaf-level data elements and operations within a cluster. |
+
+A typical light bulb node might look like this:
+
+```
+Node (Node ID: 0x0000_0001_1234_5678)
+├── Endpoint 0  (Root / Utility)
+│   ├── Basic Information cluster     (0x0028) — vendor name, product ID, serial number
+│   ├── Access Control cluster        (0x001F) — ACL list governing all interactions
+│   ├── General Commissioning cluster (0x0030) — commissioning state machine
+│   └── Operational Credentials cluster (0x003E) — NOC and fabric management
+└── Endpoint 1  (On/Off Light)
+    ├── Descriptor cluster            (0x001D) — lists device type and cluster membership
+    ├── On/Off cluster                (0x0006) — OnOff attribute, On/Off/Toggle commands
+    └── Level Control cluster         (0x0008) — CurrentLevel attribute, MoveToLevel command
+```
+
+<Note>
+Endpoint 0 is mandatory on every Matter node. It must contain the Basic Information, Access Control, General Commissioning, and Operational Credentials clusters, among others. Controllers always interact with endpoint 0 first during commissioning.
+</Note>
+
+## Cluster roles: server and client
+
+Every cluster implementation has a defined role:
+
+- **Server**: The side that holds the state. A light bulb hosts an On/Off cluster *server* that stores the `OnOff` boolean attribute and reacts to `On`, `Off`, and `Toggle` commands.
+- **Client**: The side that initiates interactions. A switch hosts an On/Off cluster *client* that sends commands to the server.
+
+A single node can host both a server and a client for the same cluster. For example, a bridge device may have a Binding cluster client alongside various application cluster servers.
+
+## Attributes
+
+Attributes are the persistent state of a cluster stored on the server side. They have a cluster-scoped attribute ID (a 16-bit integer), a defined type, and access constraints.
+
+From the On/Off cluster XML definition (`src/app/zap-templates/zcl/data-model/chip/onoff-cluster.xml`):
+
+```xml
+<cluster>
+  <name>On/Off</name>
+  <code>0x0006</code>
+  <!-- Mandatory attribute -->
+  <attribute side="server" code="0x0000" name="OnOff" type="boolean"/>
+
+  <!-- Optional attribute, requires Lighting (LT) feature -->
+  <attribute side="server" code="0x4001" name="OnTime"
+             type="int16u" writable="true" optional="true"/>
+
+  <!-- Requires Manage privilege to write -->
+  <attribute side="server" code="0x4003" name="StartUpOnOff"
+             type="StartUpOnOffEnum" writable="true" optional="true">
+    <access op="write" privilege="manage"/>
+  </attribute>
+</cluster>
+```
+
+Key attribute properties:
+- **Readable**: Most attributes are readable with `View` privilege.
+- **Writable**: Some attributes accept writes; `writable="true"` in the XML. A stricter privilege (e.g., `manage`) may be required.
+- **Nullable**: An attribute may hold a null value to represent "not set."
+- **Data version**: Each endpoint tracks a `DataVersion` counter incremented on any attribute write, enabling cache invalidation in subscribe interactions.
+
+## Commands
+
+Commands are operations the client invokes on the server. They may carry input arguments and may produce a response. Commands are identified by a cluster-scoped command ID.
+
+From the On/Off cluster XML:
+
+```xml
+<command source="client" code="0x00" name="Off">
+  <description>A device SHALL enter its 'Off' state.</description>
+</command>
+
+<command source="client" code="0x01" name="On" optional="true"/>
+
+<command source="client" code="0x42" name="OnWithTimedOff" optional="true">
+  <arg id="0" name="OnOffControl" type="OnOffControlBitmap" max="1"/>
+  <arg id="1" name="OnTime"       type="int16u" max="0xFFFE"/>
+  <arg id="2" name="OffWaitTime"  type="int16u" max="0xFFFE"/>
+</command>
+```
+
+Commands require at minimum `Operate` privilege unless the cluster or command specifies otherwise (e.g., Access Control cluster operations require `Administer`).
+
+## Events
+
+Events are timestamped, one-way notifications generated by a server cluster when something significant occurs. Unlike attributes (which represent current state), events record *what happened* and *when*. Events have monotonically increasing event numbers and can be read or subscribed to through the Interaction Model.
+
+Examples from the SDK:
+- `DoorLockAlarm` event on the Door Lock cluster (cluster 0x0101)
+- `StartUp` and `ShutDown` events on the Basic Information cluster (0x0028)
+- `AccessControlEntryChanged` event on the Access Control cluster (0x001F)
+
+Events carry a priority level — `Debug`, `Info`, or `Critical` — and nodes may drop lower-priority events when storage is constrained.
+
+## The ZAP tool and XML definitions
+
+Cluster definitions live in XML files under `src/app/zap-templates/zcl/data-model/chip/`. Each file (e.g., `onoff-cluster.xml`, `door-lock-cluster.xml`) defines the cluster's attributes, commands, events, enums, bitmaps, and structs in a machine-readable format used by the ZAP (Zigbee Cluster Library Attributes and Properties) code generator.
+
+<AccordionGroup>
+  <Accordion title="How ZAP generates cluster code">
+    The ZAP tool reads `.zap` project files (which reference the XML definitions) and generates C++ source into `zzz_generated/app-common/app-common/zap-generated/`. This generated layer — called the *ember* layer in the SDK — implements the routing logic that determines whether a given cluster, attribute, or command exists on a specific endpoint and whether the requester has sufficient access rights.
+
+    To regenerate all templates, run:
+
+    ```bash
+    python scripts/tools/zap_regen_all.py
+    ```
+
+    To launch the interactive ZAP GUI for editing a device's `.zap` file:
+
+    ```bash
+    scripts/tools/zap/run_zaptool.sh <path-to-app.zap>
+    ```
+  </Accordion>
+
+  <Accordion title="Required clusters on endpoint 0">
+    Every Matter node must include the following clusters on endpoint 0:
+
+    | Cluster | Cluster ID | Purpose |
+    |---|---|---|
+    | Basic Information | 0x0028 | Vendor ID, Product ID, software version |
+    | Access Control | 0x001F | ACL list for all fabric interactions |
+    | General Commissioning | 0x0030 | Commissioning state (fail-safe, regulatory) |
+    | Operational Credentials | 0x003E | NOC chain, trusted root certs, fabric list |
+    | Network Commissioning | 0x0031 | Wi-Fi/Thread network setup |
+    | General Diagnostics | 0x0033 | Fault conditions, network interfaces |
+    | Descriptor | 0x001D | Device type list and cluster membership |
+
+    The Descriptor cluster is also required on every application endpoint (endpoint 1+) and lists the device types and clusters implemented on that endpoint, allowing controllers to discover capabilities dynamically.
+  </Accordion>
+
+  <Accordion title="Cluster implementations in the SDK">
+    The `src/app/clusters/` directory contains the C++ server-side implementations of every cluster supported by the SDK. Each subdirectory corresponds to one cluster — for example:
+
+    - `src/app/clusters/on-off-server/` — On/Off cluster server
+    - `src/app/clusters/door-lock-server/` — Door Lock cluster server
+    - `src/app/clusters/operational-credentials-server/` — Operational Credentials cluster server
+    - `src/app/clusters/network-commissioning/` — Network Commissioning cluster
+    - `src/app/clusters/access-control-server/` — Access Control cluster server
+
+    Cluster implementations receive decoded messages from the ember layer for reads, writes, and command invocations, and they are responsible for generating events and attribute change reports.
+  </Accordion>
+</AccordionGroup>
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Interaction model" href="/concepts/interaction-model">
+    Read, write, invoke, and subscribe interactions that operate on the data model.
+  </Card>
+  <Card title="Commissioning" href="/concepts/commissioning">
+    How a device is added to a fabric and how the data model is provisioned during setup.
+  </Card>
+  <Card title="Security" href="/concepts/security">
+    Access control, privilege levels, and how ACLs gate every interaction.
+  </Card>
+</CardGroup>

@@ -1,0 +1,200 @@
+---
+title: "Device types"
+description: "How Matter device types are defined, how endpoints compose clusters, how to create a custom device type, and the role of ZAP in device configuration."
+---
+
+A Matter **device type** is a specification-defined contract that lists which clusters an endpoint must or may expose, and at what conformance level. Device types give ecosystems a standard way to discover and control heterogeneous hardware without per-vendor knowledge.
+
+---
+
+## Concepts
+
+### Endpoints and endpoint 0
+
+A Matter node exposes one or more **endpoints**, each of which acts as an independent logical device. Endpoint 0 is reserved for the Root Node device type and always contains node-wide clusters such as Basic Information, Access Control, and General Commissioning.
+
+Each additional endpoint declares one or more device types and the clusters that implement them.
+
+### Required vs. optional clusters
+
+The Matter specification defines conformance for each cluster on a device type:
+
+| Conformance | Meaning |
+|-------------|---------|
+| **M** (mandatory) | The cluster must be present and fully implemented. |
+| **O** (optional) | The cluster may be present; if present, it must be fully implemented. |
+| **P** (provisional) | The cluster is included for review; treat as optional for now. |
+| **D** (disallowed) | The cluster must not appear on this endpoint. |
+
+For example, a lighting endpoint implementing the **On/Off Light** device type must include the On/Off cluster (M) and may include the Level Control and Color Control clusters (O).
+
+### Fabric-scoped vs. global data
+
+Some attributes are **fabric-scoped**: a different value is stored per fabric on the device. The ACL attribute in the Access Control Cluster is a canonical example. Other attributes (such as `VendorName` in Basic Information) are global and identical across all fabrics.
+
+---
+
+## Device type definitions in the SDK
+
+Device types are defined in XML at:
+
+```
+src/app/zap-templates/zcl/data-model/chip/matter-devices.xml
+```
+
+A minimal device type entry looks like:
+
+```xml
+<deviceType>
+  <name>On/Off Light</name>
+  <domain>CHIP</domain>
+  <typeName>Matter On/Off Light</typeName>
+  <profileId editable="false">0x0103</profileId>
+  <deviceId editable="false">0x0100</deviceId>
+  <clusters lockOthers="true">
+    <include cluster="Identify"         client="true"  server="true"  clientLocked="true" serverLocked="true"/>
+    <include cluster="Groups"           client="false" server="true"  clientLocked="true" serverLocked="true"/>
+    <include cluster="On/Off"           client="false" server="true"  clientLocked="true" serverLocked="true"/>
+    <include cluster="Level Control"    client="false" server="false" clientLocked="true" serverLocked="false"/>
+    <include cluster="Color Control"    client="false" server="false" clientLocked="true" serverLocked="false"/>
+    <include cluster="Scenes Management" client="false" server="false" clientLocked="true" serverLocked="false"/>
+  </clusters>
+</deviceType>
+```
+
+The `clientLocked="true"` and `serverLocked="true"` attributes mark a cluster as mandatory on the respective side.
+
+---
+
+## The ZAP tool and .zap files
+
+### What ZAP does
+
+The **ZAP tool** (ZCL Advanced Platform) is the GUI and CLI used to configure which clusters and device types are enabled on each endpoint of an application. It reads the cluster XML definitions and emits:
+
+- C++ header and source files (`zzz_generated/`) with Ember attribute storage, command dispatch tables, and endpoint configuration.
+- `endpoint_config.h` — static layout of every endpoint's attributes and defaults.
+
+<Info>
+  ZAP nightly builds are available at [github.com/project-chip/zap/releases](https://github.com/project-chip/zap/releases). The SDK also ships a pinned version via `scripts/tools/zap/run_zaptool.sh`.
+</Info>
+
+### Opening a .zap file
+
+```bash
+# Open the controller cluster configuration
+./scripts/tools/zap/run_zaptool.sh \
+  src/controller/data_model/controller-clusters.zap
+```
+
+Each application in `examples/` has its own `.zap` file that defines the exact endpoint/cluster layout for that application.
+
+### Enabling a cluster for a new device type
+
+<Steps>
+  <Step title="Open the .zap file">
+    Run the ZAP GUI and navigate to the endpoint you want to modify.
+  </Step>
+  <Step title="Select your device type">
+    From the endpoint panel, open the device type selector and choose the target device type. ZAP automatically marks mandatory clusters.
+  </Step>
+  <Step title="Enable optional clusters">
+    Expand the relevant cluster group (e.g., "Lighting") and set the optional clusters to **Server** or **Client** as needed.
+  </Step>
+  <Step title="Save and regenerate">
+    Save the file, then run code generation:
+    ```bash
+    ./scripts/run_in_build_env.sh 'scripts/tools/zap_regen_all.py'
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Adding a custom device type
+
+<Steps>
+  <Step title="Add the device type XML">
+    Open `src/app/zap-templates/zcl/data-model/chip/matter-devices.xml` and add a new `<deviceType>` entry with a unique `<deviceId>`. Assign a device ID in the vendor-specific range (0xC000–0xFFFF for private use).
+  </Step>
+  <Step title="Add cluster definitions (if new)">
+    If your device type requires clusters that do not yet exist, follow the [writing clusters](/guides/writing-clusters) guide to define and implement them first.
+  </Step>
+  <Step title="Register the cluster in zcl.json">
+    Add any new cluster XML filenames to `src/app/zap-templates/zcl/zcl.json` and `zcl-with-test-extensions.json`.
+  </Step>
+  <Step title="Run ZAP regeneration">
+    ```bash
+    ./scripts/run_in_build_env.sh 'scripts/tools/zap_regen_all.py'
+    ```
+    Open the ZAP GUI to confirm your device type appears in the device type list.
+  </Step>
+  <Step title="Implement TLV parsing">
+    Auto-generated code in `zzz_generated/app-common/app-common/zap-generated/` handles TLV encoding/decoding for your clusters' structs and commands. Implement any manual attribute read/write/storage logic that is not handled by the Ember layer.
+  </Step>
+  <Step title="Add to an example application">
+    Update the `.zap` file of an example application (or create a new one) to use the custom device type. The `examples/chef/devices/` directory contains minimal single-device-type examples that are good starting points.
+  </Step>
+</Steps>
+
+---
+
+## Dynamic endpoints
+
+ZAP configurations are static at compile time. For bridge applications that represent a variable number of downstream devices, use **dynamic endpoints**:
+
+```cpp
+// Register a dynamic endpoint at runtime
+emberAfSetDynamicEndpoint(
+    /* index        */ dynamicEndpointIndex,
+    /* endpointId   */ endpointId,
+    /* dataVersion  */ &dataVersionStorage,
+    /* deviceTypes  */ deviceTypeList,
+    /* parentId     */ 0
+);
+```
+
+Dynamic endpoints are common in the **Aggregator** device type. The `examples/fabric-bridge-app/` demonstrates this pattern for fabric synchronization.
+
+<Warning>
+  If you use your own attribute storage for dynamic endpoints, you must implement read/write overrides via `AttributeAccessInterface` — the Ember-generated accessors only cover statically configured endpoints.
+</Warning>
+
+---
+
+## Attribute storage modes
+
+The ZAP GUI lets you set the storage mode for each attribute:
+
+| Mode | Behavior |
+|------|----------|
+| **RAM** | Ember allocates storage; generated `Get`/`Set` functions are available. Attribute change notifications are automatic. |
+| **External** | No Ember storage allocated. You must register an `AttributeAccessInterface` override; reads and writes go entirely through your code. |
+| **NVM** (non-volatile) | Ember allocates NVM-backed storage. |
+
+For code-driven clusters, set attributes to **External** and handle persistence manually using `AttributePersistenceProvider`.
+
+---
+
+## Verifying the implementation
+
+Use the `.matter` IDL parser tools to check that your data model output matches the specification:
+
+```
+https://project-chip.github.io/connectedhomeip-doc/guides/matter_idl_tooling.html
+```
+
+After commissioning a device with `chip-tool`, you can read the Descriptor cluster to confirm the reported device types:
+
+```bash
+./out/chiptool/chip-tool descriptor read device-type-list <NODE_ID> <ENDPOINT>
+```
+
+<CardGroup cols={2}>
+  <Card title="Writing clusters" href="/guides/writing-clusters">
+    Define XML, implement C++, and register a new cluster with the build system.
+  </Card>
+  <Card title="Access control" href="/guides/access-control">
+    Control which nodes can read, write, or invoke commands on each cluster.
+  </Card>
+</CardGroup>

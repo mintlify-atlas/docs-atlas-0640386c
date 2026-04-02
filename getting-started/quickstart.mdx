@@ -1,0 +1,157 @@
+---
+title: 'Quickstart'
+description: 'Build the Matter lighting app for Linux, commission it with chip-tool, and send your first on/off commands.'
+---
+
+The Matter SDK ships with a set of example devices and controllers you can use to explore the ecosystem before writing any application code. This guide walks you through building the lighting app on Linux, starting it, commissioning it with the chip-tool controller, and sending commands to it.
+
+<Note>
+  The Linux platform examples are intended for development and CI testing. They are not representative of a production device, but they are the fastest way to get something running.
+</Note>
+
+## Prerequisites
+
+Before following these steps, make sure you have completed the [building prerequisites](/getting-started/building) for your OS and have the repository checked out.
+
+## Steps
+
+<Steps>
+  <Step title="Bootstrap the environment">
+    From the repository root, source the environment setup script. Run `bootstrap.sh` the first time — it downloads GN, ninja, and sets up a Python virtual environment. On subsequent sessions in the same checkout you can use the faster `activate.sh` instead.
+
+    ```bash
+    # First time, or if a build fails due to missing tools:
+    . scripts/bootstrap.sh
+
+    # Subsequent sessions in an already-bootstrapped checkout:
+    . scripts/activate.sh
+    ```
+
+    <Note>
+      Both scripts must be **sourced** (`. script` or `source script`), not executed directly, so that the environment variables they set take effect in your current shell.
+    </Note>
+  </Step>
+
+  <Step title="Build the lighting app">
+    Use `build_examples.py` to compile the Linux lighting app. The `--target` flag selects a named build configuration and `build` tells the script to compile it.
+
+    ```bash
+    ./scripts/build/build_examples.py --target linux-x64-light-no-ble build
+    ```
+
+    This produces the binary at:
+
+    ```
+    ./out/linux-x64-light-no-ble/chip-lighting-app
+    ```
+
+    <Note>
+      The host prefix (`linux-x64`) reflects the architecture of the machine running the build. On an Apple Silicon Mac the prefix will be `darwin-arm64`, and on an x86 Mac it will be `darwin-x64`. Run `./scripts/build/build_examples.py targets` to list every available target for your system.
+    </Note>
+  </Step>
+
+  <Step title="Build chip-tool">
+    chip-tool is the C++ command-line controller used to commission and control devices during development. Build it the same way:
+
+    ```bash
+    ./scripts/build/build_examples.py --target linux-x64-chip-tool build
+    ```
+
+    The binary is placed at:
+
+    ```
+    ./out/linux-x64-chip-tool/chip-tool
+    ```
+  </Step>
+
+  <Step title="Start the lighting app">
+    Open a terminal and run the lighting app. By default it starts with discriminator `3840`, passcode `20202021`, and stores non-volatile state in `/tmp/chip_kvs`.
+
+    ```bash
+    ./out/linux-x64-light-no-ble/chip-lighting-app
+    ```
+
+    The app prints its setup information to the log, including the QR code payload, discriminator, and passcode. Leave this terminal running.
+
+    ```
+    [...]
+    CHIP:DL: Device Configuration:
+    CHIP:DL:   Serial Number: TEST_SN
+    CHIP:DL:   Vendor Id: 65521 (0xFFF1)
+    CHIP:DL:   Product Id: 32769 (0x8001)
+    CHIP:DL:   Hardware Version: 0
+    CHIP:DL:   Setup Pin Code (0 for UNKNOWN/ERROR): 20202021
+    CHIP:DL:   Setup Discriminator (0xFFFF for UNKNOWN/ERROR): 3840 (0xF00)
+    CHIP:SVR: SetupQRCode: [MT:-24J0AFN00KA0648G00]
+    CHIP:SVR: Copy/paste the below URL in a browser to see the QR Code:
+    CHIP:SVR: https://project-chip.github.io/connectedhomeip/qrcode.html?data=...
+    ```
+
+    <Tip>
+      Run `./out/linux-x64-light-no-ble/chip-lighting-app --help` to see all available command-line options, including how to set a custom discriminator, passcode, and KVS path.
+    </Tip>
+  </Step>
+
+  <Step title="Commission the device with chip-tool">
+    Open a **second terminal** and commission the device. The `pairing code` subcommand takes a node ID you choose and the QR code payload printed by the app.
+
+    ```bash
+    ./out/linux-x64-chip-tool/chip-tool pairing code 0x12344321 MT:-24J0AFN00KA0648G00
+    ```
+
+    - `0x12344321` — the node ID you assign to this device. This hex value is the conventional default for testing.
+    - `MT:-24J0AFN00KA0648G00` — the QR code payload for a device using the default discriminator and passcode. If you changed either value, copy the actual payload from the app's log output.
+
+    <Note>
+      `pairing` is the legacy name for the commissioning subcommand in chip-tool. It is equivalent to commissioning in Matter terminology.
+    </Note>
+
+    On success chip-tool prints a commissioning complete message and the device transitions to operational mode.
+  </Step>
+
+  <Step title="Send an on/off command">
+    With commissioning complete, send cluster commands to the device using chip-tool. The `onoff` cluster maps directly to the Matter On/Off cluster.
+
+    ```bash
+    # Turn the light on
+    ./out/linux-x64-chip-tool/chip-tool onoff on 0x12344321 1
+
+    # Turn the light off
+    ./out/linux-x64-chip-tool/chip-tool onoff off 0x12344321 1
+    ```
+
+    The positional arguments after the command name are:
+
+    | Argument | Value | Meaning |
+    |---|---|---|
+    | cluster | `onoff` | The Matter cluster to address |
+    | command | `on` / `off` | The command to invoke |
+    | node-id | `0x12344321` | The node ID assigned during commissioning |
+    | endpoint | `1` | The endpoint on the device that implements the cluster |
+
+    You will see the lighting app log that it received and processed the command.
+  </Step>
+
+  <Step title="Read an attribute">
+    You can also read the current state of an attribute directly:
+
+    ```bash
+    ./out/linux-x64-chip-tool/chip-tool onoff read on-off 0x12344321 1
+    ```
+
+    The arguments follow the same pattern — cluster, action (`read`), attribute name, node ID, and endpoint. chip-tool prints the attribute value returned by the device.
+  </Step>
+</Steps>
+
+## What's next
+
+Now that you have a working device and controller pair, you can explore further:
+
+<CardGroup cols={2}>
+  <Card title="Building" icon="hammer" href="/getting-started/building">
+    Full prerequisites, OS support, submodule checkout options, and build system details.
+  </Card>
+  <Card title="SDK architecture" icon="layers" href="/getting-started/sdk-architecture">
+    Understand how messages flow through the platform, core, Ember, and cluster implementation layers.
+  </Card>
+</CardGroup>

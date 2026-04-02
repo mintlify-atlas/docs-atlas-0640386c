@@ -1,0 +1,186 @@
+---
+title: "Interaction model"
+description: "The set of interactions — read, write, invoke, and subscribe — that clients use to operate on Matter's data model."
+---
+
+The Interaction Model layer sits directly above the data model in the Matter stack. It defines the complete set of operations a client device can perform on a server device: reading attributes and events, writing attributes, invoking commands, and subscribing to ongoing state changes. These interactions are serialized, encrypted, and routed through the lower layers of the stack before reaching the remote node.
+
+From the Matter architecture overview:
+
+> "The Interaction Model layer defines a set of interactions that can be performed between a client and server device. For example, reading or writing attributes on a server device would correspond to application behavior on the device. These interactions operate on the elements defined at the data model layer."
+
+## Interaction types
+
+<Tabs>
+  <Tab title="Read">
+    A **Read interaction** retrieves the current value of one or more attributes or events from a server node. The client sends a `Read Request` message containing one or more attribute paths or event paths. The server responds with a `Report Data` message.
+
+    **Attribute path structure**: `<endpoint-id> / <cluster-id> / <attribute-id>`
+
+    ```bash
+    # Read the OnOff attribute (0x0000) from cluster 0x0006 on endpoint 1, node 1
+    chip-tool onoff read on-off 1 1
+
+    # Read VendorName from the BasicInformation cluster on endpoint 0
+    chip-tool basicinformation read vendor-name 1 0
+
+    # Read the software version
+    chip-tool basicinformation read software-version 1 0
+    ```
+
+    Wildcard paths are supported. The `0xFFFF` endpoint wildcard, `0xFFFFFFFF` attribute wildcard, and `0xFFFF` cluster wildcard let a single read request span many paths:
+
+    ```bash
+    # Read all attributes on all endpoints for node 1
+    chip-tool any read-by-id 0xFFFFFFFF 0xFFFFFFFF 0xFFFFFFFF 1 0xFFFF
+    ```
+  </Tab>
+
+  <Tab title="Write">
+    A **Write interaction** sets the value of one or more writable attributes on a server node. The client sends a `Write Request` containing attribute paths and their new values. The server responds with a `Write Response` that includes a status for each written path.
+
+    ```bash
+    # Write the OnTime attribute (requires the Lighting feature flag to be set)
+    chip-tool onoff write on-time 100 1 1
+
+    # Write the CurrentLevel attribute on a LevelControl cluster server
+    chip-tool levelcontrol write current-level 128 1 1
+    ```
+
+    <Warning>
+    Writing a list attribute (such as the ACL attribute on the Access Control cluster) replaces the entire list. Partial list updates are not supported. Always include an entry that grants the writing node `Administer` privilege as the first element, or you risk locking yourself out.
+    </Warning>
+
+    **Timed writes** add an expiry window to sensitive attribute writes. The client first sends a `Timed Request` action, establishing a millisecond deadline. If the write does not arrive before the deadline expires, the server ignores it. This guards against replay attacks on security-sensitive operations such as the `StartUpOnOff` attribute.
+
+    ```bash
+    # Write with a 500 ms timed interaction window
+    chip-tool onoff write start-up-on-off 1 1 1 --timedInteractionTimeoutMs 500
+    ```
+  </Tab>
+
+  <Tab title="Invoke">
+    An **Invoke interaction** triggers a command on a cluster server. The client sends an `Invoke Request` message carrying the command's endpoint, cluster, command ID, and any arguments. The server executes the command and optionally returns an `Invoke Response` with status or output arguments.
+
+    ```bash
+    # Send the On command to the On/Off cluster on endpoint 1
+    chip-tool onoff on 1 1
+
+    # Toggle the On/Off state
+    chip-tool onoff toggle 1 1
+
+    # Move to a specific brightness level
+    chip-tool levelcontrol move-to-level 200 0 0 0 1 1
+
+    # Lock a door lock (requires Operate privilege)
+    chip-tool doorlock lock-door 1 1 --timedInteractionTimeoutMs 1000
+    ```
+
+    Some commands — particularly those on the Door Lock and Window Covering clusters — are *timed commands* by specification. The `--timedInteractionTimeoutMs` flag in chip-tool sets the timed request window in milliseconds before the invoke.
+  </Tab>
+
+  <Tab title="Subscribe">
+    A **Subscribe interaction** establishes a persistent subscription between a client and a server. After the initial subscription exchange, the server sends `Report Data` messages whenever subscribed attributes or events change, or when the `MaxInterval` elapses (as a keep-alive report).
+
+    The client specifies a `MinIntervalFloor` and a `MaxIntervalCeiling` (both in seconds). The server negotiates a reporting interval that falls within those bounds.
+
+    ```bash
+    # Start chip-tool in interactive mode first
+    chip-tool interactive start
+
+    # Subscribe to the lock-state attribute with min=5s, max=10s intervals
+    >>> doorlock subscribe lock-state 5 10 1 1
+
+    # Subscribe to door lock alarm events
+    >>> doorlock subscribe-event door-lock-alarm 5 10 1 1
+
+    # Subscribe to multiple attributes across clusters using wildcards
+    >>> any subscribe-by-id 0x0028,0x0006 5,0 100 1000 1 0,1
+    ```
+
+    <Note>
+    A single subscription can cover multiple attribute paths or event paths, but cannot mix attribute paths and event paths in the same subscription request.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Request/response model
+
+Every interaction follows a request/response pattern over a secure session (CASE or PASE). The interaction is tracked by an `ExchangeContext` in the SDK (`src/messaging/`). Key points:
+
+- Each request carries an **Exchange ID** so responses can be correlated.
+- Responses include a **Status** element for each path: `Success (0x00)`, `UnsupportedAttribute (0x86)`, `AccessDenied (0x7E)`, etc.
+- The Access Control mechanism is checked for every read, write, and invoke. A `0x7E Access Denied` status is returned to the client if the CASE or group session subject lacks sufficient privilege for the targeted cluster/endpoint.
+
+## Chunking for large responses
+
+A server may not be able to return all requested attributes in a single message. Matter handles this through **chunking**: the server sends multiple `Report Data` messages, each with a `MoreChunkedMessages` flag set to `true`, until all data has been delivered. The final message clears the flag. The client reassembles the full result from all chunks.
+
+This is particularly important when reading wildcard paths that span many endpoints and clusters, as the total payload can exceed the network MTU.
+
+## Timed interactions
+
+Timed interactions guard write and invoke operations on security-sensitive targets. The mechanism works in two phases:
+
+<Steps>
+  <Step title="Send Timed Request">
+    The client sends a `Timed Request` message containing a `Timeout` value in milliseconds. The server records the deadline and responds with a `Status Response (Success)`.
+  </Step>
+  <Step title="Send Write or Invoke within the window">
+    The client must send the actual `Write Request` or `Invoke Request` before the recorded deadline. If the deadline passes first, the server rejects the subsequent message with a `TimedRequestMismatch` status.
+  </Step>
+</Steps>
+
+Clusters that require timed interactions for certain operations include:
+- **Door Lock** — `LockDoor`, `UnlockDoor`, `UnboltDoor` commands
+- **Window Covering** — `GoToLiftPercentage`, `GoToTiltPercentage` commands
+- **On/Off** — `StartUpOnOff` attribute writes
+
+## Group messaging
+
+Group messaging allows a single message to be addressed to a multicast group rather than a specific node. This enables simultaneous control of many devices (e.g., all lights in a room) with a single packet.
+
+Group interactions follow the same Invoke and Write interaction semantics, but:
+- No response is expected or sent by individual group members.
+- The ACL on each server node must include an entry with `AuthMode: Group` granting the appropriate privilege to the group ID.
+- Group keys are distributed via the Group Key Management cluster (0x003F) on endpoint 0.
+
+```bash
+# Write an ACL granting Operate privilege to groups 123 and 456
+# on the On/Off cluster (0x0006) on any endpoint
+chip-tool accesscontrol write acl \
+  '[{"fabricIndex":0,"privilege":5,"authMode":2,"subjects":[112233],"targets":null},
+    {"fabricIndex":0,"privilege":3,"authMode":3,"subjects":[123,456],
+     "targets":[{"cluster":6,"endpoint":null,"deviceType":null}]}]' \
+  1 0
+```
+
+## Mapping interactions to the data model
+
+Every interaction encodes a path to a specific location in the data model:
+
+```
+<node-id> → <endpoint-id> → <cluster-id> → <attribute-id | command-id | event-id>
+```
+
+The chip-tool syntax reflects this structure directly:
+
+```bash
+# chip-tool <cluster-name> <operation> [args...] <node-id> <endpoint-id>
+chip-tool onoff read on-off 1 1
+#         ^^^^^^ ^^^^         ^ ^
+#         cluster op      node  endpoint
+```
+
+The ember layer on the server validates that the targeted cluster is present on the targeted endpoint, that the attribute or command exists, and that the ACL grants the requester sufficient privilege before forwarding the decoded request to the cluster implementation.
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Data model" href="/concepts/data-model">
+    Nodes, endpoints, clusters, attributes, commands, and events.
+  </Card>
+  <Card title="Security" href="/concepts/security">
+    How CASE sessions, ACLs, and privilege levels govern every interaction.
+  </Card>
+</CardGroup>

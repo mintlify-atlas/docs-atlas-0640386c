@@ -1,0 +1,268 @@
+---
+title: "nRF Connect (Nordic Semiconductor)"
+description: "Build Matter examples for nRF52840, nRF5340, nRF54L15, and nRF7002 using the nRF Connect SDK (Zephyr-based). Covers west build, Thread and Wi-Fi commissioning, Partition Manager, and Kconfig."
+---
+
+The nRF Connect platform uses Nordic Semiconductor's **nRF Connect SDK (NCS)**, which is based on the **Zephyr RTOS**. Matter's C++ stack is compiled as a GN-generated static library; the application and all nRF Connect SDK / Zephyr components are compiled with CMake via the `west` meta-tool, and the Matter library is linked in at the CMake stage.
+
+## Platform architecture
+
+The nRF Connect platform supports three radio stacks, all managed by Zephyr and the nRF Connect SDK:
+
+- **Bluetooth LE** — Used exclusively during commissioning. The Zephyr Host stack and the SoftDevice Controller (nRF Connect SDK) run concurrently via the Multiprotocol Service Layer (MPSL).
+- **Thread (OpenThread)** — Post-commissioning operational network for nRF52840, nRF5340, and nRF54L15 targets. OpenThread is integrated into Zephyr and driven by the nRF 802.15.4 radio driver.
+- **Wi-Fi** — Post-commissioning network for nRF7002 targets, using the WPA Supplicant Zephyr port and the nRF700x Wi-Fi driver (IEEE 802.11ax / Wi-Fi 6).
+
+## Supported devices
+
+| Hardware | Build target | Network |
+|---|---|---|
+| nRF52840 DK (PCA10056) | `nrf52840dk/nrf52840` | Thread |
+| nRF5340 DK | `nrf5340dk/nrf5340/cpuapp` | Thread |
+| nRF54L15 DK | `nrf54l15dk/nrf54l15/cpuapp` | Thread |
+| nRF52840 Dongle | `nrf52840dongle/nrf52840` | Thread |
+| nRF7002 DK | `nrf7002dk/nrf5340/cpuapp` | Wi-Fi (IEEE 802.11ax) |
+
+<Note>
+The examples in the main `connectedhomeip` repository are intended for smoke testing only. For production-quality, optimised Matter samples with full Nordic technical support, use the samples from the [nRF Connect SDK](https://docs.nordicsemi.com/bundle/ncs-latest/page/nrf/samples/matter.html).
+</Note>
+
+## Setting up the environment
+
+<Steps>
+  <Step title="Check out submodules for the nRF Connect platform">
+    ```bash
+    cd connectedhomeip
+    python3 scripts/checkout_submodules.py --shallow --platform nrfconnect
+    ```
+  </Step>
+
+  <Step title="Install nRF Command Line Tools">
+    Download and install the [nRF Command Line Tools](https://www.nordicsemi.com/Products/Development-tools/nrf-command-line-tools) with admin permissions. These provide the `nrfjprog` and `mergehex` utilities needed for flashing.
+
+    On Linux, also install [SEGGER J-Link Software](https://www.segger.com/downloads/jlink/#J-LinkSoftwareAndDocumentationPack).
+  </Step>
+
+  <Step title="Install nRF Connect for Desktop and Toolchain Manager">
+    1. Download [nRF Connect for Desktop](https://www.nordicsemi.com/Products/Development-tools/nrf-connect-for-desktop/download#infotabs).
+    2. Install and run the application.
+    3. In the **APPS** section, click **Install** next to **Toolchain Manager**.
+  </Step>
+
+  <Step title="Install the nRF Connect SDK">
+    1. Open **Toolchain Manager** in nRF Connect for Desktop.
+    2. Click **Install** next to the version listed in `config/nrfconnect/.nrfconnect-recommended-revision`.
+    3. When installation finishes, click the dropdown next to **Open VS Code** and select **Open terminal**. All subsequent commands must be run from this terminal to have the correct environment.
+  </Step>
+
+  <Step title="Synchronise the NCS version with the Matter SDK">
+    From the terminal opened by Toolchain Manager:
+
+    ```bash
+    cd {connectedhomeip directory}
+    python3 scripts/setup/nrfconnect/update_ncs.py --update
+    ```
+  </Step>
+</Steps>
+
+## Building
+
+<Steps>
+  <Step title="Navigate to the example directory">
+    ```bash
+    cd examples/lighting-app/nrfconnect
+    ```
+  </Step>
+
+  <Step title="Build with west">
+    Replace `build-target` with the board identifier from the supported devices table above (e.g., `nrf52840dk/nrf52840`):
+
+    ```bash
+    west build -b nrf52840dk/nrf52840 --sysbuild
+    ```
+
+    The `--sysbuild` flag is required to build the MCUboot bootloader alongside the application.
+
+    The output `zephyr.hex` file is written to `build/nrfconnect/zephyr/`.
+  </Step>
+
+  <Step title="Flash to the device">
+    Connect your DK via USB and flash:
+
+    ```bash
+    west flash --erase
+    ```
+
+    The `--erase` flag performs a full chip erase before flashing, which ensures a clean state.
+  </Step>
+</Steps>
+
+### Build variants
+
+<Tabs>
+  <Tab title="Release build">
+    The release configuration strips debug logs and the CLI to produce the smallest possible image:
+
+    ```bash
+    west build -b nrf52840dk/nrf52840 --sysbuild \
+      -- -DFILE_SUFFIX=release
+    ```
+  </Tab>
+  <Tab title="With Pigweed RPCs">
+    Build with the Pigweed RPC server enabled for USB-connected host control:
+
+    ```bash
+    west build -b nrf52840dk/nrf52840 --sysbuild \
+      -- -DOVERLAY_CONFIG=rpc.overlay
+    ```
+  </Tab>
+  <Tab title="With configuration overlay">
+    Apply an overlay configuration file:
+
+    ```bash
+    west build -b nrf52840dk/nrf52840 --sysbuild \
+      -- -DOVERLAY_CONFIG=overlay-usb_support.conf
+    ```
+  </Tab>
+</Tabs>
+
+To start a clean build (required when switching target boards or making major Kconfig changes):
+
+```bash
+rm -r build
+west build -b nrf52840dk/nrf52840 --sysbuild
+```
+
+## Configuring the application
+
+nRF Connect examples use Zephyr's **Kconfig** system for configuration. You can make temporary or permanent changes.
+
+### Temporary changes (menuconfig)
+
+```bash
+# Build first
+west build -b nrf52840dk/nrf52840
+
+# Open the interactive terminal configurator
+west build -t menuconfig
+```
+
+Navigate with arrow keys, press `Q` to save and quit, then rebuild.
+
+### Permanent changes (prj.conf)
+
+Edit `prj.conf` in the example directory. Settings here override all other defaults:
+
+```ini
+# Enable Matter protocol stack
+CONFIG_CHIP=y
+
+# Point to the project-specific Matter config header
+CONFIG_CHIP_PROJECT_CONFIG="main/include/CHIPProjectConfig.h"
+
+# Enable logging
+CONFIG_LOG=y
+CONFIG_MATTER_LOG_LEVEL_DBG=y
+
+# Enable Matter shell
+CONFIG_CHIP_LIB_SHELL=y
+
+# Sleepy End Device (Thread MTD) support
+CONFIG_OPENTHREAD_MTD=y
+CONFIG_CHIP_ENABLE_ICD_SUPPORT=y
+```
+
+### Key Kconfig options for Matter
+
+| Option | Description |
+|---|---|
+| `CONFIG_CHIP=y` | Enables the Matter stack and DNS-SD discovery |
+| `CONFIG_CHIP_PROJECT_CONFIG` | Path to the app's Matter config header (Vendor ID, Product ID, etc.) |
+| `CONFIG_CHIP_ENABLE_ICD_SUPPORT=y` | Enables Intermittently Connected Device (sleepy) mode |
+| `CONFIG_OPENTHREAD_MTD=y` | Configures Thread as a Minimal Thread Device (sleepy end device) |
+| `CONFIG_CHIP_ICD_SLOW_POLL_INTERVAL` | Slow poll interval for ICD devices |
+| `CONFIG_CHIP_ICD_FAST_POLLING_INTERVAL` | Fast poll interval for ICD devices |
+| `CONFIG_CHIP_NFC_ONBOARDING_PAYLOAD=y` | Deliver onboarding payload via NFC tag instead of QR code |
+| `CONFIG_CHIP_FACTORY_RESET_ERASE_SETTINGS=y` | Fully erase NVS partition on factory reset |
+| `CONFIG_CHIP_DEVICE_TYPE` | Matter Device Type Identifier (e.g., `0x0101` for Dimmable Light Bulb) |
+| `CONFIG_CHIP_ROTATING_DEVICE_ID=y` | Enable rotating device identifier |
+| `CONFIG_CHIP_BUILD_LIBSHELL=y` | Enable the Matter shell CLI |
+| `CONFIG_MATTER_LOG_LEVEL_ERR` / `_INFO` / `_DBG` | Set Matter log verbosity |
+
+## Partition Manager and memory layout
+
+The nRF Connect platform uses the **Partition Manager** (from the nRF Connect SDK) to define the flash memory layout. Each example ships with static partition map files for each supported board:
+
+```
+examples/lighting-app/nrfconnect/
+├── pm_static_nrf52840dk_nrf52840.yml
+├── pm_static_nrf52840dongle_nrf52840.yml
+├── pm_static_nrf5340dk_nrf5340_cpuapp.yml
+├── pm_static_nrf54l15dk_nrf54l15_cpuapp.yml
+└── pm_static_nrf7002dk_nrf5340_cpuapp.yml
+```
+
+A typical partition layout for the nRF52840 includes:
+
+| Partition | Purpose |
+|---|---|
+| `mcuboot` | Secure bootloader |
+| `mcuboot_primary` | Active application slot |
+| `mcuboot_secondary` | OTA update image slot (external flash) |
+| `factory_data` | Vendor ID, Product ID, certificates, keys |
+| `settings_storage` | Matter Key-Value Store (KVS) |
+
+<Warning>
+Do not resize or remove the `factory_data` partition after commissioning. The hardware write-protection applied by the `fprotect` driver will prevent the partition from being re-written, and a full erase will be required to recover the device.
+</Warning>
+
+## BLE commissioning flow
+
+The device starts BLE advertising automatically on power-up and continues for 60 minutes. If the advertising window expires, restart it by pressing the appropriate button:
+
+- **nRF52840 DK / nRF5340 DK**: Button 4
+- **nRF54L15 DK**: Button 3
+- **nRF7002 DK**: Button 2 (hold > 3 s)
+
+The commissioning QR code is printed to the UART console and encoded in an NFC tag (if the NFC overlay is enabled). Use the URL printed to the console to render the QR code in a browser:
+
+```
+I: [SVR] Copy/paste the below URL in a browser to see the QR Code:
+I: [SVR] https://project-chip.github.io/connectedhomeip/qrcode.html?data=MT%3AW0GU2OTB00KA0648G00
+```
+
+Commission the device using `chip-tool` with Thread credentials:
+
+```bash
+# Thread commissioning
+./out/debug/chip-tool pairing ble-thread \
+  12345 hex:<operational-dataset> 20202021 3840
+
+# Wi-Fi commissioning (nRF7002 DK)
+./out/debug/chip-tool pairing ble-wifi \
+  12345 MY_SSID MY_PASSWORD 20202021 3840
+```
+
+## Device Firmware Upgrade (OTA)
+
+Both Matter OTA (mandatory for Matter compliance) and SMP over BLE (optional) are supported. Both use the MCUboot bootloader to swap images.
+
+- Matter OTA is enabled by default.
+- To enable SMP over Bluetooth LE, follow the [Building with Device Firmware Upgrade support](https://github.com/project-chip/connectedhomeip/blob/master/examples/lighting-app/nrfconnect/README.md#building-with-device-firmware-upgrade-support) instructions in the example README.
+
+## Example applications
+
+<CardGroup cols={2}>
+  <Card title="lighting-app/nrfconnect" icon="lightbulb" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/lighting-app/nrfconnect">
+    Thread and Wi-Fi lighting example for nRF52840, nRF5340, nRF54L15, and nRF7002.
+  </Card>
+  <Card title="nRF Connect platform overview" icon="diagram-project" href="https://github.com/project-chip/connectedhomeip/blob/master/docs/platforms/nrf/nrfconnect_platform_overview.md">
+    Architecture overview of the nRF Connect Matter platform.
+  </Card>
+  <Card title="Android commissioning guide" icon="mobile" href="https://github.com/project-chip/connectedhomeip/blob/master/docs/platforms/nrf/nrfconnect_android_commissioning.md">
+    How to commission an nRF Connect device using the Android CHIPTool app.
+  </Card>
+  <Card title="Factory data configuration" icon="database" href="https://github.com/project-chip/connectedhomeip/blob/master/docs/platforms/nrf/nrfconnect_factory_data_configuration.md">
+    Generating and programming factory data (certificates, keys, Vendor/Product IDs).
+  </Card>
+</CardGroup>

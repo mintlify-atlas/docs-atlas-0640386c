@@ -1,0 +1,299 @@
+---
+title: "Linux / macOS"
+description: "Build and test Matter applications on Linux and macOS using simulated devices, chip-tool, and matter-repl — no hardware required."
+---
+
+Linux (and macOS) is the primary development and testing platform for the Matter SDK. Every major feature of the stack can be exercised entirely in software using simulated devices that run as ordinary processes, which makes it the fastest path from source to a working Matter fabric.
+
+## Prerequisites
+
+<Steps>
+  <Step title="Install system dependencies">
+    On **Debian / Ubuntu**:
+
+    ```bash
+    sudo apt-get install git gcc g++ python3 pkg-config \
+      libssl-dev libdbus-1-dev libglib2.0-dev libavahi-client-dev \
+      ninja-build python3-venv python3-dev unzip libgirepository1.0-dev \
+      libcairo2-dev libreadline-dev
+    ```
+
+    On **macOS** (requires Xcode Command Line Tools and Homebrew):
+
+    ```bash
+    brew install openssl pkg-config
+    xcode-select --install
+    ```
+  </Step>
+
+  <Step title="Check out the repository and sync submodules">
+    ```bash
+    git clone https://github.com/project-chip/connectedhomeip.git
+    cd connectedhomeip
+    python3 scripts/checkout_submodules.py --shallow --platform linux
+    ```
+  </Step>
+
+  <Step title="Bootstrap the build environment">
+    Run bootstrap **once** after a fresh clone. It downloads GN, Ninja, and sets up a Python virtual environment with all required libraries.
+
+    ```bash
+    source scripts/bootstrap.sh
+    ```
+
+    On subsequent sessions, activate the existing environment instead:
+
+    ```bash
+    source scripts/activate.sh
+    ```
+  </Step>
+</Steps>
+
+## Building examples
+
+The `build_examples.py` script is the canonical way to build any example for any platform. All Linux targets follow the pattern `linux-<cpu>-<app>[-variant]`.
+
+### Common build targets
+
+| Target | Binary produced | Description |
+|---|---|---|
+| `linux-x64-light` | `chip-lighting-app` | Dimmable light — the canonical accessory example |
+| `linux-x64-chip-tool` | `chip-tool` | CLI commissioner and controller |
+| `linux-x64-all-clusters` | `chip-all-clusters-app` | Accessory that exposes every Matter cluster |
+| `linux-x64-all-clusters-minimal` | `chip-all-clusters-minimal-app` | Minimal all-clusters build |
+| `linux-x64-shell` | `chip-shell` | Interactive Matter shell |
+| `linux-x64-chip-cert` | `chip-cert` | Certificate generation and validation tool |
+| `linux-x64-bridge` | `chip-bridge-app` | Matter bridge example |
+| `linux-x64-ota-provider` | `chip-ota-provider-app` | OTA provider |
+| `linux-x64-ota-requestor` | `chip-ota-requestor-app` | OTA requestor |
+| `linux-x64-tv-casting-app` | `chip-tv-casting-app` | TV casting example |
+| `linux-x64-contact-sensor-no-ble-with-ui` | `contact-sensor-app` | Contact sensor with UI |
+| `linux-x64-light-rpc-with-ui` | `chip-lighting-app` | Lighting app with Pigweed RPC and UI |
+
+<CodeGroup>
+
+```bash linux-x64 (native)
+./scripts/build/build_examples.py \
+  --target linux-x64-light \
+  --target linux-x64-chip-tool \
+  build
+```
+
+```bash linux-arm64 (cross-compile)
+./scripts/build/build_examples.py \
+  --target linux-arm64-light \
+  --target linux-arm64-chip-tool \
+  build
+```
+
+</CodeGroup>
+
+Build outputs are written to `out/<target>/`. For example, `linux-x64-light` produces `out/linux-x64-light/chip-lighting-app`.
+
+### Building a single example with GN directly
+
+For fast iteration on a single example you can invoke GN and Ninja directly:
+
+```bash
+cd examples/lighting-app/linux
+gn gen out/debug
+ninja -C out/debug
+```
+
+To enable Pigweed RPC support:
+
+```bash
+gn gen out/debug --args='import("//with_pw_rpc.gni")'
+ninja -C out/debug
+```
+
+## Running a simulated device
+
+The Linux lighting app runs as a regular process and simulates a Matter light bulb over a loopback network interface, using BlueZ for BLE on Linux.
+
+```bash
+# Run with a specific BLE controller (hci1 in this example)
+sudo out/linux-x64-light/chip-lighting-app --ble-controller 1
+
+# Run without BLE (useful in CI or environments without a Bluetooth adapter)
+out/linux-x64-light/chip-lighting-app --ble-disabled
+
+# Run with a named pipe for event injection
+sudo out/linux-x64-light/chip-lighting-app \
+  --app-pipe /tmp/chip_lighting_fifo \
+  --ble-controller 0
+```
+
+<Note>
+On Linux, `hciconfig` shows available Bluetooth controllers. The integer after `hci` is the `--ble-controller` selector. For example, `hci0` maps to `--ble-controller 0` and `hci1` maps to `--ble-controller 1`.
+</Note>
+
+### Selecting a Bluetooth controller
+
+```bash
+$ hciconfig
+hci0:   Type: Primary  Bus: UART
+    BD Address: B8:27:EB:AA:BB:CC  ACL MTU: 1021:8
+    UP RUNNING PSCAN ISCAN
+
+hci1:   Type: Primary  Bus: USB
+    BD Address: 00:1A:7D:AA:BB:CC  ACL MTU: 310:10
+    UP RUNNING PSCAN ISCAN
+```
+
+`hci0` is selected by default or with `--ble-controller 0`. Use `--ble-controller 1` to select `hci1`.
+
+## Commissioning with chip-tool
+
+`chip-tool` is the reference CLI controller. Commission the simulated lighting app over BLE + Wi-Fi in a single command:
+
+```bash
+# Commission over BLE (discriminator 3840, PIN 20202021) onto a Wi-Fi network
+out/linux-x64-chip-tool/chip-tool pairing ble-wifi \
+  1 MY_SSID MY_PASSWORD 20202021 3840
+
+# Commission over on-network (mDNS discovery)
+out/linux-x64-chip-tool/chip-tool pairing onnetwork \
+  1 20202021
+
+# Send an on/off toggle to node 1, endpoint 1
+out/linux-x64-chip-tool/chip-tool onoff toggle 1 1
+
+# Read the on/off attribute
+out/linux-x64-chip-tool/chip-tool onoff read on-off 1 1
+```
+
+## Using matter-repl (Python REPL controller)
+
+`matter-repl` is an interactive Python controller that provides a higher-level API over the same Matter stack.
+
+```bash
+# Install the Python controller wheel
+pip3 install out/linux-x64-chip-tool/controller/python/chip*.whl
+
+# Launch the REPL
+chip-repl
+```
+
+Inside the REPL:
+
+```python
+import chip.native
+import chip.CertificateAuthority
+devCtrl = chip.native.GetLibraryHandle()
+# Commission a device
+await devCtrl.CommissionWithCode("MT:...", 1)
+# Read an attribute
+await devCtrl.ReadAttribute(1, [(1, chip.clusters.OnOff.Attributes.OnOff)])
+```
+
+## Multi-device testing
+
+Because simulated devices are ordinary processes, you can run an entire multi-node fabric on a single machine. Each instance needs a unique node storage directory and discriminator.
+
+```bash
+# Terminal 1 — lighting app, node storage in /tmp/chip-light-1
+out/linux-x64-light/chip-lighting-app \
+  --KVS /tmp/chip-light-1.kvs \
+  --discriminator 3840 \
+  --ble-disabled
+
+# Terminal 2 — second lighting app
+out/linux-x64-light/chip-lighting-app \
+  --KVS /tmp/chip-light-2.kvs \
+  --discriminator 3841 \
+  --ble-disabled
+
+# Terminal 3 — chip-tool commissions both (on-network discovery)
+out/linux-x64-chip-tool/chip-tool pairing onnetwork 1 20202021
+out/linux-x64-chip-tool/chip-tool pairing onnetwork 2 20202021
+```
+
+<Tip>
+Pass `--KVS /tmp/chip-<unique-name>.kvs` to each simulated device to give it its own persistent storage. Without this, all instances share the default `chip_kvs` file and will conflict.
+</Tip>
+
+## Debugging tips
+
+### HCI interface (BLE)
+
+Capture Bluetooth HCI traffic into a pcap file for analysis in Wireshark:
+
+```bash
+hcidump --save-dump=dump.pcap
+```
+
+Package required on Debian/Ubuntu: `bluez-hcidump`.
+
+### D-Bus
+
+Log all Matter-related D-Bus traffic:
+
+```bash
+dbus-monitor --system --pcap > dbus.pcap
+```
+
+### Enabling debug logging in bluetoothd
+
+```bash
+systemctl edit bluetooth.service
+```
+
+Add the following lines in the editor and save:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/libexec/bluetooth/bluetoothd --experimental --debug
+```
+
+Then restart the service:
+
+```bash
+systemctl restart bluetooth.service
+systemctl status bluetooth.service
+```
+
+### wpa_supplicant verbose logging
+
+```bash
+# Enable debug logging
+gdbus call --system \
+  --dest fi.w1.wpa_supplicant1 \
+  --object-path /fi/w1/wpa_supplicant1 \
+  --method org.freedesktop.DBus.Properties.Set \
+  fi.w1.wpa_supplicant1 DebugLevel '<string "debug">'
+
+# Reset to normal
+gdbus call --system \
+  --dest fi.w1.wpa_supplicant1 \
+  --object-path /fi/w1/wpa_supplicant1 \
+  --method org.freedesktop.DBus.Properties.Set \
+  fi.w1.wpa_supplicant1 DebugLevel '<string "info">'
+```
+
+### Reading system journal logs for a specific time window
+
+```bash
+journalctl \
+  --since=2025-05-16T09:14:00Z \
+  --until=2025-05-16T09:16:30Z \
+  -o short-iso-precise
+```
+
+## Example applications
+
+<CardGroup cols={2}>
+  <Card title="lighting-app/linux" icon="lightbulb" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/lighting-app/linux">
+    The canonical simulated light bulb example. Source in `examples/lighting-app/linux/`.
+  </Card>
+  <Card title="chip-tool" icon="terminal" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/chip-tool">
+    The reference CLI controller for commissioning and sending commands to Matter devices.
+  </Card>
+  <Card title="all-clusters-app/linux" icon="grid" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/all-clusters-app/linux">
+    Accessory that implements every Matter cluster, used heavily in certification testing.
+  </Card>
+  <Card title="Python controller" icon="code" href="https://github.com/project-chip/connectedhomeip/tree/master/src/controller/python">
+    The `matter-repl` Python REPL controller built on the same C++ stack.
+  </Card>
+</CardGroup>

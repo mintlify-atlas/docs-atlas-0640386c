@@ -1,0 +1,215 @@
+---
+title: "Security"
+description: "Matter's layered security model: PASE and CASE session establishment, AES-CCM message encryption, certificate-based identity, attestation, and access control."
+---
+
+Security is a fundamental design tenet of Matter, not an afterthought. The protocol builds security into every layer of the stack: sessions are authenticated by cryptographic credentials, messages are encrypted and authenticated, device identity is anchored to a certificate chain rooted in a hardware-embedded key, and every data model operation is gated by a per-fabric access control list. No single entity holds a universal root of trust — the system is explicitly federated.
+
+From the Matter README:
+
+> "Federated: No single entity serves as a throttle or a single point of failure for root of trust."
+
+## Session establishment
+
+Matter uses two distinct session protocols depending on the device's lifecycle stage.
+
+### PASE — commissioning sessions
+
+**Passcode Authenticated Session Establishment (PASE)** is used only during commissioning, before a device has been issued operational certificates. It authenticates using the device's setup passcode via the **SPAKE2+** protocol (a password-authenticated key agreement scheme).
+
+PASE establishes a temporary, short-lived session used exclusively to execute the commissioning flow. Once `AddNOC` succeeds and `CommissioningComplete` is sent, the PASE session is no longer needed and CASE takes over for all operational communication.
+
+<Note>
+The PASE channel provides an implicit `Administer` privilege to the commissioner. This implicit privilege is used to invoke commissioning commands before any ACL has been installed on the device.
+</Note>
+
+### CASE — operational sessions
+
+**Certificate Authenticated Session Establishment (CASE)** is used for all operational interactions after commissioning. It is based on **Sigma** — a station-to-station protocol using elliptic curve Diffie-Hellman and mutual certificate authentication.
+
+Each party presents its Node Operational Certificate (NOC) during the CASE handshake. The peer verifies that the certificate chains up to a trusted Root CA (RCAC) that it already has on file. Both parties contribute ephemeral key material; the resulting shared secret is used to derive symmetric session keys.
+
+CASE sessions are fabric-scoped. A device may maintain simultaneous CASE sessions on different fabrics; each session's encryption keys are entirely independent.
+
+### Message encryption
+
+All Matter messages exchanged over operational sessions are encrypted and integrity-protected using **AES-CCM** (AES Counter with CBC-MAC):
+
+- **AES-128-CCM** for standard messages.
+- A per-message nonce derived from the message counter prevents replay attacks.
+- The message counter is a 32-bit value tracked per session and per source node; the receiver rejects messages with a counter that falls outside the valid window.
+- The Privacy flag optionally encrypts header fields (source Node ID, destination Group ID) to prevent passive traffic analysis.
+
+## Certificate-based identity
+
+### Node Operational Certificate (NOC)
+
+After commissioning, a device's identity on a fabric is represented by its **Node Operational Certificate**. The NOC is an X.509 certificate that encodes:
+
+| Field | Value |
+|---|---|
+| Subject | Fabric ID (in the `matter-fabric-id` OID) + Node ID (in the `matter-node-id` OID) |
+| Public key | The device's operational ECDSA P-256 public key (generated on-device during commissioning) |
+| Validity | Issued by the fabric's CA; valid for the fabric's lifetime |
+| Issuer | Intermediate CA (ICAC) if present, otherwise the Root CA |
+
+The private key corresponding to the NOC's public key never leaves the device. It is used to sign the CASE handshake messages.
+
+### Certificate chain structure
+
+```
+Root CA Certificate (RCAC)
+└── Intermediate CA Certificate (ICAC)  [optional]
+    └── Node Operational Certificate (NOC)
+```
+
+- **RCAC (Root CA Certificate)**: The trust anchor for a fabric. Each fabric has exactly one RCAC. It is installed on the device during commissioning via `AddTrustedRootCertificate` (cluster 0x003E, command 0x11). Devices may hold up to 16 RCACs — one per fabric.
+- **ICAC (Intermediate CA Certificate)**: An optional intermediate certificate between the RCAC and the NOC. It allows ecosystems to delegate certificate signing to sub-CAs.
+- **NOC**: The leaf certificate uniquely identifying this node on this fabric.
+
+The `NocChain` struct in `src/controller/CommissioningDelegate.h` carries all three:
+
+```cpp
+struct NocChain
+{
+    ByteSpan noc;          // Node Operational Certificate
+    ByteSpan icac;         // Intermediate CA Certificate (may be empty)
+    ByteSpan rcac;         // Root CA Certificate
+    Crypto::IdentityProtectionKeySpan ipk;  // Identity Protection Key
+    NodeId adminSubject;   // Node ID granted Administer privilege
+};
+```
+
+### Identity Protection Key (IPK)
+
+Each fabric also distributes an **Identity Protection Key (IPK)** — a symmetric key used during the CASE sigma handshake to mutually prove fabric membership before revealing certificate contents. The IPK is distributed to all fabric members via the Group Key Management cluster.
+
+## Device attestation
+
+Device attestation verifies that a commissionee is a genuine, certified Matter device manufactured by a legitimate vendor. It uses a separate certificate chain from the operational NOC chain, rooted in the **Product Attestation Authority (PAA)** — a set of trust anchors maintained by the Connectivity Standards Alliance (CSA) and optionally supplemented by commissioner-specific trust stores.
+
+### Attestation certificate chain
+
+```
+Product Attestation Authority (PAA)   — CSA or vendor root
+└── Product Attestation Intermediate (PAI)  — per-vendor or per-product
+    └── Device Attestation Certificate (DAC) — per-device, burned at manufacture
+```
+
+- **DAC**: Stored in the device's secure storage at manufacture time. Its private key is held in a hardware-protected area and is never exposed. The DAC's subject contains the Vendor ID and Product ID.
+- **PAI**: An intermediate CA for a vendor or product line.
+- **PAA**: The root of the attestation trust chain. The commissioner verifies the DAC → PAI → PAA chain.
+
+### Attestation flow during commissioning
+
+The commissioning steps involved in attestation (from `CommissioningDelegate.h`):
+
+1. `kSendPAICertificateRequest` — retrieve the PAI via `CertificateChainRequest`
+2. `kSendDACCertificateRequest` — retrieve the DAC via `CertificateChainRequest`
+3. `kSendAttestationRequest` — send a random nonce; the device signs the attestation elements (including device info and nonce) with its DAC private key
+4. `kAttestationVerification` — verify the signature over the nonce and validate the DAC → PAI → PAA certificate chain
+5. `kAttestationRevocationCheck` — check that the DAC has not been revoked
+
+<Warning>
+If attestation fails, commissioning must be aborted unless the commissioner is explicitly configured to bypass the check (for example, in development environments using `DeviceAttestationDelegate`). Allowing uncertified devices onto a production fabric undermines the security model.
+</Warning>
+
+## Access control
+
+Every Interaction Model operation — read, write, invoke, subscribe — is evaluated against the node's **Access Control List (ACL)** before execution. If the ACL does not grant sufficient privilege, the server returns status `0x7E Access Denied`.
+
+ACLs are fabric-scoped and stored in the `ACL` attribute of the Access Control cluster (0x001F, always on endpoint 0). Each fabric has its own independent set of ACL entries; a node on fabric A cannot see or modify fabric B's ACL.
+
+<AccordionGroup>
+  <Accordion title="Privilege levels">
+    The `Privilege` field of an ACL entry is one of:
+
+    | Privilege | Value | Grants |
+    |---|---|---|
+    | `View` | 1 | Read attributes and events |
+    | `Operate` | 3 | View + write attributes, invoke commands |
+    | `Manage` | 4 | Operate + manage device configuration (e.g., user management on door locks) |
+    | `Administer` | 5 | Manage + full administrative access including ACL management |
+
+    Privileges are cumulative: `Administer` subsumes all lower privileges. An ACL entry for `Manage` also satisfies operations that require `Operate` or `View`.
+
+    The Access Control cluster itself always requires `Administer` for all operations.
+  </Accordion>
+
+  <Accordion title="ACL structure">
+    An ACL entry contains four fields:
+
+    - **Privilege**: One of `View`, `Operate`, `Manage`, `Administer`.
+    - **AuthMode**: `CASE` (for operational node-to-node sessions) or `Group` (for multicast group messages).
+    - **Subjects**: A list of Node IDs (for CASE) or Group IDs (for Group). An empty list matches any subject using the given `AuthMode`.
+    - **Targets**: A list of `{cluster, endpoint, deviceType}` triples. An empty list matches any target on the node.
+
+    Example: during commissioning, the `AddNOC` command automatically installs this ACL for the commissioner:
+
+    ```json
+    {
+      "fabricIndex": 1,
+      "privilege": 5,
+      "authMode": 2,
+      "subjects": [112233],
+      "targets": null
+    }
+    ```
+
+    This grants the commissioning node (`112233`) full `Administer` access over all clusters and endpoints on the fabric.
+  </Accordion>
+
+  <Accordion title="Managing ACLs with chip-tool">
+    Read the current ACL:
+
+    ```bash
+    chip-tool accesscontrol read acl 1 0
+    ```
+
+    Install a two-entry ACL — administrator plus read-only viewers:
+
+    ```bash
+    chip-tool accesscontrol write acl \
+      '[{"fabricIndex":0,"privilege":5,"authMode":2,"subjects":[112233],"targets":null},
+        {"fabricIndex":0,"privilege":1,"authMode":2,"subjects":[4444,5555,6666],"targets":null}]' \
+      1 0
+    ```
+
+    Install a group ACL granting `Operate` to groups 123 and 456 on the On/Off cluster:
+
+    ```bash
+    chip-tool accesscontrol write acl \
+      '[{"fabricIndex":0,"privilege":5,"authMode":2,"subjects":[112233],"targets":null},
+        {"fabricIndex":0,"privilege":3,"authMode":3,"subjects":[123,456],
+         "targets":[{"cluster":6,"endpoint":null,"deviceType":null}]}]' \
+      1 0
+    ```
+
+    The Matter SDK supports a minimum of 3 ACL entries per fabric, 4 subjects per entry, and 3 targets per entry. These limits are configurable in `CHIPConfig.h` via `CHIP_CONFIG_EXAMPLE_ACCESS_CONTROL_MAX_ENTRIES_PER_FABRIC` and related defines.
+  </Accordion>
+</AccordionGroup>
+
+## Federated trust model
+
+Unlike traditional IoT systems that require a single cloud service as the root of trust, Matter is explicitly federated:
+
+- Each Matter fabric has its own Root CA. An ecosystem (e.g., Apple, Google, Amazon) that controls a fabric controls its own RCAC.
+- A device can be a member of multiple fabrics simultaneously, each with its own certificate chain, ACL, and credential store.
+- No single entity can revoke or control all fabrics on a device. Fabric A cannot inspect or manage the device's membership in fabric B.
+- Device attestation (via PAA/PAI/DAC) confirms the device's hardware identity independently of fabric membership, preventing the introduction of counterfeit devices into any fabric.
+
+This design means that even if one ecosystem is compromised or becomes unavailable, the device can continue to be controlled by other fabrics it belongs to.
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Commissioning" href="/concepts/commissioning">
+    How PASE and CASE sessions are established and how attestation is performed during the commissioning flow.
+  </Card>
+  <Card title="Data model" href="/concepts/data-model">
+    The Access Control and Operational Credentials clusters that implement the security model in the data layer.
+  </Card>
+  <Card title="Interaction model" href="/concepts/interaction-model">
+    How every interaction is evaluated against the ACL before execution.
+  </Card>
+</CardGroup>

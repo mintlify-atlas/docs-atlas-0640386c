@@ -1,0 +1,284 @@
+---
+title: "ESP32"
+description: "Build and run Matter examples on Espressif ESP32, ESP32-C3, ESP32-S3, and ESP32-H2 using ESP-IDF v5.5.1. Covers setup, build, flash, monitor, and BLE+Wi-Fi commissioning."
+---
+
+Espressif's ESP32 family is one of the most widely used platforms for Matter development. The Matter SDK supports the full ESP-IDF build system, which gives you access to menuconfig for Kconfig-based configuration, `idf.py` for building and flashing, and a rich set of hardware peripherals.
+
+## Supported chips
+
+| Chip | Protocol support |
+|---|---|
+| ESP32 | Wi-Fi (BLE commissioning) |
+| ESP32-C3 | Wi-Fi (BLE commissioning) |
+| ESP32-S3 | Wi-Fi (BLE commissioning) |
+| ESP32-H2 | Thread (BLE commissioning) |
+| ESP32-C6 | Thread / Wi-Fi (BLE commissioning) |
+
+<Note>
+ESP32-H2 and ESP32-C6 are tested with `lighting-app`, `lit-icd-app`, and `all-clusters-app` only. The M5Stack Core 2 display component is not supported, though all other functionality works.
+</Note>
+
+## Setting up the environment
+
+Both ESP-IDF and the Matter environment must be set up before building. This is a one-time operation.
+
+<Steps>
+  <Step title="Install system prerequisites">
+    Follow the ESP-IDF prerequisite guide for your OS:
+
+    - [Linux prerequisites](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32/get-started/linux-macos-setup.html#for-linux-users)
+    - [macOS prerequisites](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32/get-started/linux-macos-setup.html#for-macos-users)
+  </Step>
+
+  <Step title="Clone and install ESP-IDF v5.5.1">
+    ```bash
+    git clone -b v5.5.1 --recursive --depth 1 \
+      --shallow-submodule \
+      https://github.com/espressif/esp-idf.git
+    cd esp-idf
+    ./install.sh
+    ```
+
+    To update an existing ESP-IDF installation to v5.5.1:
+
+    ```bash
+    cd path/to/esp-idf
+    git fetch --depth 1 origin v5.5.1
+    git reset --hard FETCH_HEAD
+    git submodule update --depth 1 --recursive --init
+    git clean -ffdx
+    ./install.sh
+    ```
+  </Step>
+
+  <Step title="Bootstrap the Matter environment">
+    Clone the Matter repository and run bootstrap with ESP32 platform support:
+
+    ```bash
+    git clone https://github.com/project-chip/connectedhomeip.git
+    cd connectedhomeip
+    source scripts/bootstrap.sh -p all,esp32
+    ```
+
+    Install `esptool` (required for ESP-IDF v5.x):
+
+    ```bash
+    python3 -m pip install esptool
+    ```
+  </Step>
+</Steps>
+
+## Building an example
+
+Before building, both the ESP-IDF and Matter environments must be activated in the same shell session.
+
+<Steps>
+  <Step title="Activate ESP-IDF">
+    ```bash
+    cd path/to/esp-idf
+    source export.sh
+    ```
+  </Step>
+
+  <Step title="Activate the Matter environment">
+    Run this **after** sourcing `esp-idf/export.sh`:
+
+    ```bash
+    cd path/to/connectedhomeip
+    source scripts/activate.sh
+    ```
+  </Step>
+
+  <Step title="(Optional) Enable Ccache for faster builds">
+    ```bash
+    export IDF_CCACHE_ENABLE=1
+    ```
+  </Step>
+
+  <Step title="Navigate to the example directory">
+    ```bash
+    cd examples/lighting-app/esp32
+    ```
+  </Step>
+
+  <Step title="Set the target chip">
+    ```bash
+    idf.py set-target esp32      # for ESP32
+    idf.py set-target esp32c3    # for ESP32-C3
+    idf.py set-target esp32s3    # for ESP32-S3
+    idf.py set-target esp32h2    # for ESP32-H2 (Thread)
+    idf.py set-target esp32c6    # for ESP32-C6
+    ```
+  </Step>
+
+  <Step title="(Optional) Use a device-specific sdkconfig">
+    To build for a specific device configuration (e.g., M5Stack or ESP32-H2), remove the existing sdkconfig and specify the defaults file:
+
+    ```bash
+    rm sdkconfig
+    idf.py -D 'SDKCONFIG_DEFAULTS=sdkconfig_m5stack.defaults' build
+    ```
+
+    To customise any options interactively, run menuconfig:
+
+    ```bash
+    idf.py menuconfig
+    ```
+  </Step>
+
+  <Step title="Build">
+    ```bash
+    idf.py build
+    ```
+  </Step>
+</Steps>
+
+## Flashing and monitoring
+
+After a successful build, flash the binary to the device over USB.
+
+<Warning>
+On some devices (notably ESP32-DevKitC), you may need to hold the **BOOT** button while the flash command is connecting. Release it once flashing begins.
+</Warning>
+
+```bash
+# Erase flash first (recommended for a clean start)
+idf.py -p /dev/ttyUSB0 erase_flash
+
+# Flash and open the serial monitor in one command
+idf.py -p /dev/ttyUSB0 flash monitor
+```
+
+Replace `/dev/ttyUSB0` with the correct port for your system (e.g., `/dev/tty.usbserial-101` on macOS).
+
+Quit the monitor with `Ctrl+]`. Press `Ctrl+T Ctrl+H` while the monitor is running to see the full menu of monitor commands.
+
+### Flashing with the generated Python script
+
+A convenience flash script is generated automatically at build time:
+
+```bash
+export ESPPORT=/dev/ttyUSB0
+idf.py build
+idf.py flashing_script
+
+# Run the generated script
+python lighting-app.flash.py
+```
+
+### Troubleshooting build environment issues
+
+If you change the ESP-IDF version after a previous build, clean the build artifacts first:
+
+```bash
+cd examples/lighting-app/esp32
+rm -rf build sdkconfig managed_components dependencies.lock
+```
+
+Then open a new terminal, source both environments again, and rebuild.
+
+## Commissioning
+
+### BLE + Wi-Fi commissioning (ESP32, ESP32-C3, ESP32-S3, ESP32-C6)
+
+Build the standalone `chip-tool` controller on your development machine:
+
+```bash
+cd path/to/connectedhomeip
+scripts/examples/gn_build_example.sh examples/chip-tool out/debug
+```
+
+Commission the device:
+
+```bash
+out/debug/chip-tool pairing ble-wifi \
+  12345 MY_SSID MY_PASSWORD 20202021 3840
+```
+
+Parameters:
+- `12345` — Node ID (any unique integer)
+- `MY_SSID` / `MY_PASSWORD` — Wi-Fi credentials
+- `20202021` — Test setup PIN code
+- `3840` — Test discriminator
+
+### BLE + Thread commissioning (ESP32-H2)
+
+Thread devices require an OpenThread Border Router. You can use either a Raspberry Pi running the OpenThread Border Router image or an ESP32-based border router (`examples/thread-br-app/esp32`).
+
+1. Get the active Thread operational dataset from the border router:
+
+    ```bash
+    ot-ctl> dataset active -x
+    ```
+
+2. Commission the ESP32-H2 device:
+
+    ```bash
+    out/debug/chip-tool pairing ble-thread \
+      12345 hex:<operational-dataset> 20202021 3840
+    ```
+
+### Ethernet commissioning (ESP32-Ethernet-Kit)
+
+```bash
+out/debug/chip-tool pairing onnetwork 12345 20202021
+```
+
+<Note>
+For on-network (Ethernet) commissioning, enable `ESP32-Ethernet-Kit` under **Demo → Device Type** and set **Demo → Rendezvous Mode** to `On-Network` in menuconfig.
+</Note>
+
+## Important Kconfig options
+
+Configure these options through `idf.py menuconfig` or by editing `sdkconfig` directly.
+
+| Kconfig option | Description |
+|---|---|
+| `CONFIG_DISABLE_IPV4=y` | Disable IPv4 for IPv6-only builds |
+| `CONFIG_LWIP_IPV4=n` | Companion to `CONFIG_DISABLE_IPV4` |
+| `CONFIG_CHIP_PROJECT_CONFIG` | Path to the application Matter config header |
+| `CONFIG_CHIP_DEVICE_VENDOR_ID` | Vendor ID for the device |
+| `CONFIG_CHIP_DEVICE_PRODUCT_ID` | Product ID for the device |
+
+For component dependencies in a custom application, include the following in `idf_component_register()`:
+
+```cmake
+idf_component_register(
+    SRCS "main.cpp"
+    PRIV_REQUIRES chip app_update spi_flash nvs_flash
+)
+```
+
+## Example application structure
+
+The `examples/lighting-app/esp32/` directory is the canonical ESP32 example:
+
+```
+examples/lighting-app/esp32/
+├── CMakeLists.txt
+├── main/
+│   ├── AppTask.cpp
+│   ├── LightingManager.cpp
+│   └── main.cpp
+├── sdkconfig.defaults          # Default build configuration
+├── sdkconfig_m5stack.defaults  # M5Stack-specific configuration
+└── partitions.csv              # Flash partition table
+```
+
+## Example applications
+
+<CardGroup cols={2}>
+  <Card title="lighting-app/esp32" icon="lightbulb" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/lighting-app/esp32">
+    Dimmable light example for all ESP32 variants.
+  </Card>
+  <Card title="all-clusters-app/esp32" icon="grid" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/all-clusters-app/esp32">
+    All-clusters example for comprehensive testing.
+  </Card>
+  <Card title="ESP32 setup guide" icon="book" href="https://github.com/project-chip/connectedhomeip/blob/master/docs/platforms/esp32/setup_idf_chip.md">
+    Upstream environment setup guide.
+  </Card>
+  <Card title="ESP32 config options" icon="sliders" href="https://github.com/project-chip/connectedhomeip/blob/master/docs/platforms/esp32/config_options.md">
+    Reference for Matter Kconfig options on ESP32.
+  </Card>
+</CardGroup>

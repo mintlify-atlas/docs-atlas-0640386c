@@ -1,0 +1,186 @@
+---
+title: "Contribution Guidelines"
+description: "How to contribute to the Matter SDK — contributor types, the CLA requirement, code style standards, linting, pre-commit hooks, and the overall contribution workflow."
+---
+
+## Who Can Contribute?
+
+The Matter SDK (`connectedhomeip`) accepts contributions from two categories of contributors:
+
+<Tabs>
+  <Tab title="Open Source Contributors">
+    Anyone can contribute bug fixes, platform ports, alternative language APIs (Java, JavaScript, etc.), and hardware ports that do not modify the Matter specification.
+
+    Requirements:
+    - Agree to the [Code of Conduct](https://github.com/project-chip/connectedhomeip/blob/master/CODE_OF_CONDUCT.md)
+    - Agree to the [Apache 2.0 License](https://github.com/project-chip/connectedhomeip/blob/master/LICENSE)
+    - Sign the [Matter Working Group CLA](https://gist.github.com/clapre/65aa9fc63981da765039e0bb7e8701be)
+
+    Features that modify the Matter specification itself require Working Group membership.
+  </Tab>
+  <Tab title="CSA Working Group Members">
+    Connectivity Standards Alliance Matter Working Group members can attend Working Group meetings, propose specification changes, and contribute code for approved spec updates.
+
+    Requirements:
+    - Must be a Participant member or higher of the Connectivity Standards Alliance
+    - Must be a Matter Working Group member
+    - Have signed the Alliance Matter Working Group CLA
+    - Have approval from your company's official approver
+  </Tab>
+</Tabs>
+
+## Setting Up Your Development Environment
+
+<Steps>
+  <Step title="Fork the repository">
+    Fork the [Matter repository](https://github.com/project-chip/connectedhomeip) on GitHub by clicking **Fork** in the top-right corner of the repository page.
+  </Step>
+  <Step title="Clone your fork">
+    ```bash
+    git clone git@github.com:<username>/connectedhomeip.git
+
+    # Configure the upstream remote
+    git remote add upstream git@github.com:project-chip/connectedhomeip.git
+    ```
+  </Step>
+  <Step title="Bootstrap the build environment">
+    ```bash
+    source scripts/activate.sh
+    ```
+    This installs all required tools including ZAP, compilers, and Python dependencies via CIPD.
+  </Step>
+  <Step title="Create a feature branch">
+    ```bash
+    # Create and track a branch from master
+    git branch --track <branch-name> origin/master
+    git checkout <branch-name>
+    ```
+  </Step>
+</Steps>
+
+## Code Style Requirements
+
+All contributions must follow the project's code style standards. The overriding principle is: **make the code feel consistent** — when modifying existing files, follow the style already used in that file.
+
+### C++ Style
+
+The project uses `clang-format` to enforce C++ style. The configuration is in `.clang-format` at the repository root.
+
+```bash
+# Format a single file
+clang-format -i src/your/modified/file.cpp
+
+# Check formatting without modifying
+clang-format --dry-run --Werror src/your/modified/file.cpp
+```
+
+The project uses Doxygen for C, C++, Objective-C, Objective-C++, Perl, Python, and Java code comments. See the [Doxygen Best Practices](https://github.com/project-chip/connectedhomeip/blob/master/docs/style/DOXYGEN.adoc) guide for conventions.
+
+### Python Style
+
+Python code follows PEP 8 with enforcement via `flake8` and `isort`. Run the linters:
+
+```bash
+# Run Python linting
+./scripts/helpers/restyle-diff.sh
+```
+
+### Java / Kotlin Style
+
+Android-targeting Java and Kotlin code follows the [Google Java Style Guide](https://google.github.io/styleguide/javaguide.html). Use `google-java-format` for automated formatting.
+
+## Running the Linter
+
+The project uses a unified linting script that checks formatting across all languages:
+
+```bash
+# Check all modified files for style issues
+./scripts/helpers/restyle-diff.sh
+```
+
+For a full lint run against all files:
+
+```bash
+./scripts/run_in_build_env.sh './scripts/helpers/restyle-diff.sh'
+```
+
+## Pre-Commit Hooks
+
+The repository ships pre-commit hook configuration that runs linting and basic checks before each commit. Install the hooks after cloning:
+
+```bash
+# Install pre-commit hooks
+pip install pre-commit
+pre-commit install
+```
+
+After installation, every `git commit` will automatically run style and lint checks on staged files. This catches formatting issues before they reach the CI system.
+
+## Reporting Bugs
+
+Before creating a new issue, search the [Issue Tracker](https://github.com/project-chip/connectedhomeip/issues) to see if the bug has already been reported.
+
+A good bug report includes:
+- A clear description of the problem
+- Step-by-step instructions to reproduce the issue predictably
+- The platform, OS, and SDK version or commit hash
+- Relevant log output
+
+## Proposing New Features
+
+For **small features**, implement the change and submit a pull request directly.
+
+For **large features**, open a GitHub Issue first to discuss your proposal with the community. Getting early feedback avoids wasted implementation effort and ensures alignment with the project direction. Large features that impact the Matter specification require Working Group involvement.
+
+## The Contribution Workflow
+
+<Steps>
+  <Step title="Sync with upstream">
+    Keep your fork up to date before starting work:
+    ```bash
+    git checkout master
+    git pull upstream master
+    git checkout <branch-name>
+    git rebase master
+    ```
+  </Step>
+  <Step title="Make your changes and commit">
+    ```bash
+    git add <file1> <file2>
+    git commit
+    ```
+    Write a clear, descriptive commit message. The commit message should explain *what* changed and *why*.
+  </Step>
+  <Step title="Push and open a pull request">
+    ```bash
+    git push origin <branch-name>
+    ```
+    Open a pull request on GitHub. The CI checks will run automatically.
+  </Step>
+  <Step title="Respond to review feedback">
+    Address reviewer comments in one or a few follow-up commits. Avoid squashing history during review — reviewers use the commit diff to verify that their comments were addressed. The project squashes on merge, so history will be clean in `master`.
+  </Step>
+</Steps>
+
+## Merge Requirements
+
+All of the following must be satisfied before a PR is merged:
+
+- GitHub Workflows pass
+- Builds pass (all targeted platforms)
+- Tests pass
+- Linting passes
+- Code style passes
+- **At least 3 approvals** from reviewers in the required reviewers list (except for fast-track)
+
+### Fast-Track Merges
+
+Development Leads and Vice Leads can merge changes with fewer than 3 approvals. Trivial changes (documentation, test additions, tooling updates, platform-specific fixes by platform maintainers) can be fast-tracked immediately. Larger functional changes can be fast-tracked after 1 day with at least 1 approval from someone familiar with the code area.
+
+## Documentation Requirements
+
+Documentation follows the same review process as code. See the [Documentation Style Guide](https://github.com/project-chip/connectedhomeip/blob/master/docs/STYLE_GUIDE.md) for formatting conventions.
+
+<Note>
+When submitting code changes, update or add documentation in the same PR. Documentation changes in a separate PR are acceptable for pure documentation improvements, but code PRs should include corresponding doc updates.
+</Note>

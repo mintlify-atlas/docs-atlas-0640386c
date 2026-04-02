@@ -1,0 +1,463 @@
+---
+title: 'YAML tests'
+description: 'Write declarative Matter test scripts in YAML and run them against a commissioned DUT using the chip-tool-backed runner.'
+---
+
+YAML tests are structured, human-readable test scripts that describe interactions with a Matter device using a set of well-defined tags. A Python-based runner parses the YAML and translates each step into chip-tool commands sent over a socket to chip-tool running in interactive mode.
+
+YAML tests live in `src/app/tests/suites/`. Certification tests are in the `certification/` subdirectory. They are ideal for straightforward sequences of attribute reads, writes, and cluster commands where the primary audience is ATLs and test plan reviewers.
+
+## File structure
+
+A YAML test file has four top-level sections:
+
+```yaml
+name: 3.2.1. [TC-OO-2.1] Attributes with server as DUT
+
+PICS:
+    - OO.S
+
+config:
+    nodeId: 0x12344321
+    cluster: "On/Off"
+    endpoint: 1
+
+tests:
+    - label: "Step 1: Commission DUT to TH"
+      ...
+    - label: "Step 2: Read OnOff attribute"
+      ...
+```
+
+| Section | Description |
+|---------|-------------|
+| `name` | Human-readable test name, displayed in test runners and reports |
+| `PICS` | Top-level PICS codes that gate the entire test |
+| `config` | Default values for `nodeId`, `cluster`, `endpoint`, and custom variables |
+| `tests` | Ordered list of test steps |
+
+## Writing test steps
+
+### Sending a cluster command
+
+```yaml
+- label: "Step 1: Commission DUT to TH"
+  cluster: "DelayCommands"
+  command: "WaitForCommissionee"
+  arguments:
+      values:
+          - name: "nodeId"
+            value: nodeId
+
+- label: "Step 2: Send On command"
+  cluster: "On/Off"
+  command: "On"
+
+- label: "Step 3: Send MoveToColor command"
+  command: "MoveToColor"
+  arguments:
+      values:
+          - name: "ColorX"
+            value: 32768
+          - name: "ColorY"
+            value: 19660
+          - name: "TransitionTime"
+            value: 0
+          - name: "OptionsMask"
+            value: 0
+          - name: "OptionsOverride"
+            value: 0
+```
+
+When `cluster` is omitted from a step, the value from `config.cluster` is used.
+
+### Reading and writing attributes
+
+Reading and writing attributes use the special `readAttribute` and `writeAttribute` commands along with an `attribute` tag:
+
+```yaml
+- label: "Step 4: TH reads the OnOff attribute"
+  command: "readAttribute"
+  attribute: "OnOff"
+  response:
+      constraints:
+          type: boolean
+
+- label: "Step 5: TH reads the OnTime attribute and saves it"
+  command: "readAttribute"
+  attribute: "OnTime"
+  response:
+      saveAs: initialOnTime
+      constraints:
+          type: int16u
+          minValue: 0
+          maxValue: 65535
+
+- label: "Step 6: TH writes OnTime as 30"
+  command: "writeAttribute"
+  attribute: "OnTime"
+  arguments:
+      value: 30
+```
+
+### Parsing responses
+
+Use the `response` tag to verify what the DUT returns.
+
+```yaml
+- label: "TH reads ClusterRevision"
+  command: "readAttribute"
+  attribute: "ClusterRevision"
+  response:
+      value: 1
+      constraints:
+          minValue: 1
+
+- label: "Expect an error"
+  command: "writeAttribute"
+  attribute: "ClusterRevision"
+  arguments:
+      value: 0
+  response:
+      error: UNSUPPORTED_WRITE
+```
+
+Available constraint keys:
+
+| Constraint | Type | Description |
+|------------|------|-------------|
+| `type` | string | Expected data type (e.g., `boolean`, `int16u`) |
+| `minValue` | number | Minimum numeric value |
+| `maxValue` | number | Maximum numeric value |
+| `minLength` | int | Minimum string length |
+| `maxLength` | int | Maximum string length |
+| `contains` | list | List must contain these values |
+| `excludes` | list | List must not contain these values |
+| `hasMasksSet` | list | Bitmask bits that must be set |
+| `hasMasksClear` | list | Bitmask bits that must be clear |
+| `startsWith` | string | String must start with this prefix |
+| `isUpperCase` | bool | String must be upper case |
+| `notValue` | any | Value must not equal this |
+
+### Lists and structs
+
+```yaml
+# List
+response:
+    value: [1, 2, 3, 4]
+
+# Struct
+arguments:
+    value: {field1: 10, field2: "hello"}
+
+# List of structs
+arguments:
+    value:
+        - {field1: 10, field2: "hello"}
+        - {field1: 20, field2: "world"}
+```
+
+## A real certification test: TC-OO-2.1
+
+The following is the actual `Test_TC_OO_2_1.yaml` from the SDK's certification directory:
+
+```yaml
+name: 3.2.1. [TC-OO-2.1] Attributes with server as DUT
+
+PICS:
+    - OO.S
+
+config:
+    nodeId: 0x12344321
+    cluster: "On/Off"
+    endpoint: 1
+
+tests:
+    - label: "Step 1: Commission DUT to TH"
+      cluster: "DelayCommands"
+      command: "WaitForCommissionee"
+      arguments:
+          values:
+              - name: "nodeId"
+                value: nodeId
+
+    - label: "Step 2: TH reads the OnOff attribute from the DUT"
+      PICS: OO.S.A0000
+      command: "readAttribute"
+      attribute: "OnOff"
+      response:
+          constraints:
+              type: boolean
+
+    - label: "Step 3: TH reads the GlobalSceneControl attribute from the DUT"
+      PICS: OO.S.A4000
+      command: "readAttribute"
+      attribute: "GlobalSceneControl"
+      response:
+          constraints:
+              type: boolean
+
+    - label: "Step 4: TH reads the OnTime attribute from the DUT"
+      PICS: OO.S.A4001
+      command: "readAttribute"
+      attribute: "OnTime"
+      response:
+          saveAs: initialOnTime
+          constraints:
+              type: int16u
+              minValue: 0
+              maxValue: 65535
+
+    - label: "Step 5: TH writes the OnTime attribute as 30"
+      PICS: OO.S.A4001
+      command: "writeAttribute"
+      attribute: "OnTime"
+      arguments:
+          value: 30
+```
+
+## Pseudo-clusters
+
+Pseudo-clusters provide functionality that is not cluster-based — connectivity setup, waiting, user prompts, and logic operations.
+
+<AccordionGroup>
+  <Accordion title="DelayCommands">
+    Used to wait for a commissioned device or delay for a fixed time.
+
+    ```yaml
+    # Wait for a commissioned device (required at the start of nearly every test)
+    - label: "Establish connection to DUT"
+      cluster: "DelayCommands"
+      command: "WaitForCommissionee"
+      arguments:
+          values:
+              - name: "nodeId"
+                value: nodeId
+
+    # Wait for 5 seconds
+    - label: "Wait 5 seconds"
+      cluster: "DelayCommands"
+      command: "WaitForMs"
+      arguments:
+          values:
+              - name: "ms"
+                value: 5000
+    ```
+  </Accordion>
+  <Accordion title="LogCommands">
+    Used to prompt the tester for a manual action.
+
+    ```yaml
+    - label: "Ask tester to press the button"
+      cluster: "LogCommands"
+      command: "UserPrompt"
+      arguments:
+          values:
+              - name: "message"
+                value: "Please press the reset button on the DUT, then enter 'y'"
+              - name: "expectedValue"
+                value: "y"
+    ```
+  </Accordion>
+  <Accordion title="TestEqualities">
+    Converts values to booleans for use with `runIf`.
+
+    ```yaml
+    - label: "Check if saved value equals 1"
+      cluster: "TestEqualities"
+      command: "TestEquality"
+      arguments:
+          values:
+              - name: "input1"
+                value: savedValue
+              - name: "input2"
+                value: 1
+      response:
+          values:
+              - name: "result"
+                saveAs: isEqualToOne
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Config variables and saveAs
+
+Declare custom variables in the `config` section. They can be overridden on the command line or in the test harness:
+
+```yaml
+config:
+    nodeId: 0x12344321
+    cluster: "Unit Testing"
+    endpoint: 1
+    myThreshold:
+        type: int8u
+        defaultValue: 5
+```
+
+Save a value from a response for use in a later step:
+
+```yaml
+- label: "Read OnTime and save it"
+  command: "readAttribute"
+  attribute: "OnTime"
+  response:
+      saveAs: savedOnTime
+      constraints:
+          type: int16u
+
+- label: "Use the saved value"
+  command: "writeAttribute"
+  attribute: "OnTime"
+  arguments:
+      value: savedOnTime
+```
+
+Config variables can be used to implement PIXIT values: declare them in `config` with a `defaultValue`, then override from the command line or test harness when running.
+
+## PICS gating
+
+### Gating an entire test
+
+A `PICS` tag at the top level gates the entire test in the test harness:
+
+```yaml
+PICS:
+    - OO.S
+```
+
+### Gating individual steps
+
+A `PICS` tag on a test step gates only that step:
+
+```yaml
+- label: "Step 3: Read GlobalSceneControl"
+  PICS: OO.S.A4000
+  command: "readAttribute"
+  attribute: "GlobalSceneControl"
+```
+
+PICS tags support boolean logic: `!`, `||`, `&&`, and `()`.
+
+### Conditional execution with runIf
+
+For conditions that depend on runtime values (not PICS), use `runIf` with a boolean variable:
+
+```yaml
+- label: "Only run if value matches"
+  runIf: isEqualToOne
+  command: "readAttribute"
+  attribute: "OnOff"
+```
+
+### Version-based gating
+
+Use `minRevision` and `maxRevision` to gate steps based on the cluster's `ClusterRevision` attribute:
+
+```yaml
+- label: "Check MaxPathsPerInvoke (added in revision 3)"
+  command: "readAttribute"
+  attribute: "MaxPathsPerInvoke"
+  minRevision: 3
+  response:
+      constraints:
+          minValue: 1
+```
+
+## Running YAML tests
+
+### Environment setup
+
+The YAML runner requires the chip Python package and a compiled chip-tool binary.
+
+```bash
+# Activate the environment
+. ./scripts/activate.sh
+
+# Build the Python wheel
+./scripts/build_python.sh -i out/python_env
+source out/python_env/bin/activate
+
+# Build chip-tool
+./scripts/build/build_examples.py --target linux-x64-chip-tool build
+```
+
+### Commission the DUT with chip-tool
+
+YAML tests assume the DUT has already been commissioned. Commission using the default test node ID `0x12344321`:
+
+```bash
+./out/linux-x64-chip-tool/chip-tool pairing code 0x12344321 MT:-24J0AFN00KA0648G00
+```
+
+### Run a test
+
+```bash
+./scripts/tests/chipyaml/chiptool.py tests Test_TC_OO_2_1 \
+  --server_path ./out/linux-x64-chip-tool/chip-tool
+```
+
+Override config variables after `--`:
+
+```bash
+./scripts/tests/chipyaml/chiptool.py tests Test_TC_OO_2_1 \
+  --server_path ./out/linux-x64-chip-tool/chip-tool \
+  -- nodeId 0x12344321 endpoint 1
+```
+
+List available tests:
+
+```bash
+./scripts/tests/chipyaml/chiptool.py list
+```
+
+### Run a full suite
+
+```bash
+scripts/tests/run_test_suite.py --runner chip_tool_python \
+    run \
+    --tool-path chip-tool:out/linux-x64-chip-tool/chip-tool \
+    --app-path all-clusters:out/linux-x64-all-clusters/chip-all-clusters-app
+```
+
+## Running in CI
+
+YAML files placed in `src/app/tests/suites/certification/` are automatically included in CI against the `all-clusters` application. Declare alternative applications using the `CI` section:
+
+```yaml
+CI:
+    - name: "Test against all clusters app"
+      app: all-clusters
+    - name: "Test against RVC app"
+      app: rvc
+      args:
+          - --vendor-name
+          - test123
+```
+
+Supported application placeholders include `all-clusters`, `bridge`, `closure`, `evse`, `lock`, `rvc`, `tv`, `fabric-sync`, and others — see `scripts/tests/chiptest/test_definition.py` for the full list.
+
+<Tip>
+  To exclude a test that is still in development from CI, add it to `_GetInDevelopmentTests` in `scripts/tests/chiptest/__init__.py`.
+</Tip>
+
+## YAML schema reference
+
+The full schema is auto-generated from the runner source. Key fields:
+
+| Field | Type | Variable support | Description |
+|-------|------|-----------------|-------------|
+| `label` | string | — | Printed before the step runs |
+| `cluster` | string | — | Target cluster name |
+| `command` | string | — | Command or pseudo-cluster command name |
+| `attribute` | string | — | Attribute name (for read/writeAttribute) |
+| `endpoint` | int | Yes | Override the config endpoint |
+| `nodeId` | int | Yes | Override the config node ID |
+| `PICS` | string | — | PICS expression gating this step |
+| `runIf` | string | — | Boolean variable controlling execution |
+| `disabled` | bool | — | Unconditionally skip this step |
+| `timeout` | int | — | Step timeout in seconds |
+| `minRevision` | int | Yes | Minimum cluster revision to run step |
+| `maxRevision` | int | Yes | Maximum cluster revision to run step |
+| `response.saveAs` | string | — | Save a response field to a variable |
+| `response.error` | string | — | Expected error code |
+| `response.constraints` | object | — | Constraint checks on the response value |

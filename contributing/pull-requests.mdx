@@ -1,0 +1,212 @@
+---
+title: "Pull Request Guidelines"
+description: "What makes a good pull request in the Matter SDK — the review checklist, how to write titles and descriptions, testing requirements, CI expectations, and tips for getting PRs approved efficiently."
+---
+
+## The Short-Form Checklist
+
+Before marking your PR as ready for review, verify the following:
+
+- [ ] **Descriptive title** — clear enough to understand from the PR list without opening it
+- [ ] **Focused scope** — the change addresses a single aspect, bug, or feature
+- [ ] **Tested** — automated tests included or manual testing described in the `### Testing` section
+- [ ] **Good description** — sufficient context for reviewers, including links to spec/test plan if relevant
+- [ ] **CI green** — all required checks pass or are waiting for review (yellow is acceptable)
+- [ ] **No unnecessary force-pushes** — commit history is preserved for reviewers to diff
+- [ ] **Consistent style** — code feels consistent with surrounding code
+
+<Note>
+The project merges PRs using **squash merge**, so your commit history will be collapsed into a single commit on `master`. You do not need to clean up or squash your commits before merge — keeping individual commits makes it easier for reviewers to track changes between review rounds.
+</Note>
+
+## Writing a Good Title
+
+The PR title should describe the change in one line with enough context that a reader can understand what was improved without opening the PR.
+
+<Tabs>
+  <Tab title="Good titles">
+    ```
+    [Silabs] Fix compile of SiWx917 if LED and BUTTON are disabled
+    [Telink] Update build Dockerfile with new Zephyr SHA: c05c4.....
+    General Commissioning Cluster: use AttributeAccessInterface for processing
+    Scenes Management/CopyScene: set access as manage instead of default to match spec
+    Fix crash during DNSSD processing due to malformed packet
+    [NRF] Fix crash due to stack overflow during logging for PW-RPC builds
+    [TC-ABC-2.3] added new python test case based on test plan
+    [TC-ABC] migrate tests from yaml to python
+    ```
+  </Tab>
+  <Tab title="Vague titles to avoid">
+    ```
+    Work on issue 1234
+    Fix android JniTypeWrappers
+    Fix segfault in BLE
+    Fix TC-ABC-1.2
+    Update Readme
+    ```
+
+    These require the reviewer to open the PR (and possibly a linked issue) to understand what changed.
+  </Tab>
+</Tabs>
+
+If the change is platform-specific, prefix the title with the platform name in brackets: `[Android]`, `[ESP32]`, `[NRF]`, `[Silabs]`, etc. For test changes, include the test case ID: `[TC-ABC-1.2]`.
+
+## Pull Request Size
+
+Smaller PRs are strongly preferred. They are:
+
+- Faster to review
+- Easier to reason about correctness
+- Less likely to conflict with other in-flight changes
+- Individually revertable if a problem is discovered
+
+When calculating PR size, **generated files and test files are not counted** — it is expected that test files are larger than the implementation, and generated files (in `zzz_generated/`, `.matter` files, or `/generated/` folders for Darwin/Kotlin/Java/Python) are not authored manually.
+
+Change things that are related (code, tests, and documentation for the same feature), but do not bundle unrelated changes in a single PR. For example:
+
+- Do not combine a feature implementation with unrelated documentation typo fixes
+- Do not fix multiple unrelated bugs in one PR
+- Do not implement a full application without first having a skeleton app PR
+
+A full CI run takes 2+ hours. Small PRs reduce the cycle time for everyone.
+
+## The Testing Section
+
+Every PR must include a `### Testing` section in its description. A CI bot checks for this heading.
+
+<Accordion title="Automated unit tests">
+If you added or updated unit tests, a brief mention is sufficient:
+
+```
+### Testing
+Added unit tests in `src/app/tests/TestYourFeature.cpp`.
+```
+
+Unit tests are the preferred form of testing and require the least explanation.
+</Accordion>
+
+<Accordion title="Automated integration tests">
+If the change is covered by integration tests (YAML or Python `TC_*.py` tests), note them briefly and explain why unit testing was not applicable:
+
+```
+### Testing
+Covered by TC_YourCluster_1.2.yaml. Unit testing was not feasible because
+the behavior depends on the commissioning state machine.
+```
+</Accordion>
+
+<Accordion title="Manual testing">
+If only manual testing was performed, you must include **detailed** instructions:
+
+- Exact `chip-tool` or `repl` commands run
+- Observed results for each command
+- Explanation of why automated testing was not possible
+
+This requirement is intentionally verbose to strongly encourage automated testing. Referencing an external document or saying "tested as described in XYZ" is not acceptable.
+
+```
+### Testing
+Manual testing only — behavior depends on hardware button timing that cannot
+be simulated in the test framework.
+
+Steps:
+1. Flash lighting-app to an nRF52840
+2. Run: `chip-tool onoff on 1 1`
+   Expected: light turns on, response status SUCCESS
+3. Run: `chip-tool onoff off 1 1`
+   Expected: light turns off, response status SUCCESS
+4. Press physical button, observed LED toggles as expected
+```
+</Accordion>
+
+<Accordion title="Trivial changes">
+For genuinely trivial changes (fixing a URL in a README, correcting a comment typo), the section can be brief:
+
+```
+### Testing
+N/A — fixed typo in documentation.
+```
+
+Even trivial-looking changes sometimes require testing explanation. For example, fixing a wrong cluster ID still requires confirming the corrected ID takes effect in the build.
+</Accordion>
+
+## Writing a Good PR Description
+
+The PR description is read by reviewers who have less context than you. Provide enough information for them to understand the change without asking follow-up questions.
+
+A complete PR description includes:
+
+**TLDR** — A brief summary of what changed and why. For short changes this can be one sentence. For changes spanning hundreds of lines, explain each major area of change.
+
+**Root cause** — If fixing a bug or crash, explain the root cause. If the fix is non-obvious, explain why the given approach was taken.
+
+**Context for reviewers** — Highlight platform-specific nuances, tricky code sections, areas where you want specific feedback, follow-up work, or PR dependencies.
+
+**Why the change was made** — Avoid just writing "Fix compile error". Include the error message and under what build configuration it appeared. Even if you include a `Fixes #1234` reference, include a brief description of the problem in the description itself — reviewers should not need to open another issue to understand the PR.
+
+**Spec or test plan links** — If updating code to implement a spec change, link the spec issue or test plan PR.
+
+**Memory impact** — If changing common or core code, note any RAM or FLASH overhead changes. Use the [size tooling](https://github.com/project-chip/connectedhomeip/blob/master/docs/scripts/tools/ELF_SIZE_TOOLING.md) to measure impact.
+
+### Useful GitHub Syntax
+
+```
+# Automatically close the issue when the PR merges:
+Fixes #1234
+
+# Reference an issue without closing it:
+Related to #1234
+```
+
+## CI Requirements
+
+All CI checks must pass (green) or be in a waiting-for-review state (yellow) before merge. The CI runs:
+
+- Build checks across multiple platforms (Linux, macOS, Android, ESP32, NRF, Silabs, etc.)
+- Unit and integration tests
+- Python linting (`flake8`)
+- C++ style (`clang-format`)
+- Code generation golden image tests
+- Test script validation
+
+<Warning>
+Do **not** merge with a `master` branch update unless strictly necessary to resolve a conflict. Every merge with `master` triggers a full 2+ hour CI run. Keep your branch isolated to minimize CI churn for other contributors.
+</Warning>
+
+## Handling Post-Review Updates
+
+When addressing reviewer feedback, add new commits rather than amending or squashing. This allows reviewers to see exactly what changed between review rounds using the commit diff.
+
+```bash
+# After addressing reviewer comments:
+git add <changed-files>
+git commit -m "Address review feedback: fix error handling"
+git push origin <branch-name>
+```
+
+The PR will update automatically. Reviewers can then diff just the new commits to verify their comments were addressed.
+
+Force-pushes (especially squashes) make it hard for reviewers to confirm changes were addressed and should be avoided during the review process.
+
+## Understanding Merge Priority
+
+The project uses three merge tracks:
+
+| Track | Approvals Required | Time Requirement |
+|---|---|---|
+| Standard | 3 from required-reviewer lists | Until CI passes |
+| Fast-track (trivial) | Lead discretion | Immediate |
+| Fast-track (functional) | 1 from code-area expert | 1 business day |
+
+Trivial changes eligible for immediate fast-track include: documentation additions, test additions (cert/stability/integration/functional/YAML), tooling updates, code generation re-runs, readability refactors (renames, comment changes, include changes), platform-specific bug fixes by platform maintainers, and Docker file updates.
+
+Larger functional changes can be fast-tracked after 1 business day with 1 expert approval and automated test coverage. Any "Request Changes" review will be respected unless it is clearly resolved (the author responded and fixed the issue).
+
+## Tips for Efficient Reviews
+
+- **Keep PRs small and focused.** The single most effective thing you can do to get faster reviews.
+- **Write the description first.** If you cannot summarize the change clearly, the PR is probably too large.
+- **Self-review before requesting review.** Read your own diff from the reviewer's perspective.
+- **Tag relevant reviewers.** If you know which team owns the code, mention them or add them as reviewers.
+- **Respond to all comments.** Even if you disagree, acknowledge the comment and explain your reasoning.
+- **Use `Fixes #...` correctly.** It closes the issue on merge, which keeps the tracker clean.

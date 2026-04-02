@@ -1,0 +1,590 @@
+---
+title: chip-tool
+description: Comprehensive reference for chip-tool, the Matter controller CLI for commissioning devices, sending cluster commands, reading and writing attributes, and subscribing to events.
+---
+
+The CHIP Tool (`chip-tool`) is the primary Matter controller implementation for development and testing. It commissions Matter devices into a fabric and communicates with them using Matter messages, including Data Model actions such as cluster commands, attribute reads/writes, and event subscriptions.
+
+Source files are in `examples/chip-tool` of the `connectedhomeip` repository.
+
+## Installation
+
+<Tabs>
+  <Tab title="Snap (Linux)">
+    On Linux distributions running snapd (such as Ubuntu), install chip-tool directly from the Snap Store:
+
+    ```bash
+    sudo snap install chip-tool
+    ```
+  </Tab>
+  <Tab title="Build from source">
+    Compile chip-tool on Linux (amd64/aarch64) or macOS. If targeting a Raspberry Pi, use a 64-bit OS.
+
+    <Warning>
+      Always build chip-tool and the Matter device firmware from the same revision of the `connectedhomeip` repository to ensure compatibility.
+    </Warning>
+
+    <Steps>
+      <Step title="Install prerequisites">
+        Follow the [Building Matter](https://github.com/project-chip/connectedhomeip/blob/master/docs/guides/BUILDING.md) guide to install required packages and prepare the build system.
+      </Step>
+      <Step title="Build chip-tool">
+        From the `connectedhomeip` directory, run:
+
+        ```bash
+        ./scripts/examples/gn_build_example.sh examples/chip-tool BUILD_PATH
+        ```
+
+        Replace `BUILD_PATH` with the directory where the binary should be placed. The binary is also available at `out/debug/standalone/chip-tool` after a full build with `./gn_build.sh`.
+      </Step>
+      <Step title="Run chip-tool">
+        ```bash
+        ./chip-tool
+        ```
+
+        Running chip-tool without arguments prints all available cluster commands and utilities.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+<Note>
+  chip-tool caches configuration state in `/tmp/chip_tool_config.ini`. Deleting this and other `.ini` files in `/tmp` can resolve issues caused by stale configuration. Use `--storage-directory <path>` to persist configuration elsewhere.
+</Note>
+
+## Operating modes
+
+<Tabs>
+  <Tab title="Single-command mode (default)">
+    In single-command mode, chip-tool exits after each command completes (or times out). A new CASE session is established with every command sent.
+
+    If a command does not complete within the timeout period, chip-tool exits with an error like:
+
+    ```
+    CHIP: [TOO] Run command failure: CHIP Error 0x00000032: Timeout
+    ```
+
+    Use `--timeout <seconds>` (max 65535) to extend the timeout for any command:
+
+    ```bash
+    ./chip-tool otasoftwareupdaterequestor subscribe-event state-transition 5 10 0x1234567890 0 --timeout 65535
+    ```
+  </Tab>
+  <Tab title="Interactive mode">
+    Interactive mode keeps chip-tool running so subscriptions and long-running commands can persist. CASE sessions are reused across commands rather than re-established each time.
+
+    Start interactive mode:
+
+    ```bash
+    ./chip-tool interactive start
+    ```
+
+    All commands typed in the `>>>` prompt run within the same session. This mode is required for event and attribute subscriptions.
+  </Tab>
+</Tabs>
+
+## Commissioning devices
+
+Before sending cluster commands, a device must be commissioned into the Matter fabric. chip-tool supports several commissioning methods.
+
+### Step 1: Find the device discriminator and PIN code
+
+Every Matter device prints its discriminator and setup PIN code on boot (typically over UART):
+
+```
+I: 270 [DL] Setup Pin Code: 20202021
+I: 273 [DL] Setup Discriminator: 3840 (0xF00)
+```
+
+The **discriminator** (12-bit) identifies the device among commissionable advertisements. The **setup PIN code** (27-bit) authenticates the pairing.
+
+### Step 2: Commission the device
+
+<Tabs>
+  <Tab title="BLE + Wi-Fi">
+    Commission a device over Bluetooth LE onto a Wi-Fi network:
+
+    ```bash
+    ./chip-tool pairing ble-wifi <node_id> <ssid> <password> <pin_code> <discriminator>
+    ```
+
+    Example using default development credentials:
+
+    ```bash
+    ./chip-tool pairing ble-wifi 1 MyNetwork password123 20202021 3840
+    ```
+
+    SSID and password can also be passed as hex-encoded strings with the `hex:` prefix:
+
+    ```bash
+    ./chip-tool pairing ble-wifi 1 hex:4d794e6574776f726b hex:70617373776f726431323300 20202021 3840
+    ```
+  </Tab>
+  <Tab title="BLE + Thread">
+    Commission a device over Bluetooth LE onto a Thread network. Fetch the Thread Operational Dataset from your border router first:
+
+    ```bash
+    # OpenThread Border Router (Docker)
+    sudo docker exec -it otbr sh -c "sudo ot-ctl dataset active -x"
+
+    # OpenThread Border Router (native)
+    sudo ot-ctl dataset active -x
+    ```
+
+    Then commission the device:
+
+    ```bash
+    ./chip-tool pairing ble-thread <node_id> hex:<operational_dataset> <pin_code> <discriminator>
+    ```
+
+    Example:
+
+    ```bash
+    ./chip-tool pairing ble-thread 1 hex:0e080000000000010000000300001335060004001fffe002084fe76e9a8b5edaf50708fde46f999f0698e20510d47f5027a414ffeebaefa92285cc84fa030f4f70656e5468726561642d653439630102e49c0410b92f8c7fbb4f9f3e08492ee3915fbd2f0c0402a0fff8 20202021 3840
+    ```
+  </Tab>
+  <Tab title="On-network (IP)">
+    When the device is already on an IP network but not yet commissioned into a Matter fabric, use on-network pairing:
+
+    <CodeGroup>
+
+    ```bash pairing with PIN code
+    ./chip-tool pairing onnetwork <node_id> <pin_code>
+    ```
+
+    ```bash pairing with discriminator
+    ./chip-tool pairing onnetwork-long <node_id> <pin_code> <discriminator>
+    ```
+
+    ```bash pairing with QR code payload
+    ./chip-tool pairing code <node_id> MT:8IXS142C00KA0648G00
+    ```
+
+    </CodeGroup>
+  </Tab>
+  <Tab title="Code-based (recommended)">
+    The recommended methods use a setup code (QR code payload or manual pairing code) and automatically select the transport:
+
+    <CodeGroup>
+
+    ```bash Thread via code
+    ./chip-tool pairing code-thread 1 hex:000030000150208562618342348532605109bd31cda6908667addca8789211addac0102c4a9 34970112332
+    ```
+
+    ```bash Wi-Fi via code
+    ./chip-tool pairing code-wifi 1 wifi_test admin123 34970112332
+    ```
+
+    ```bash IP via QR payload
+    ./chip-tool pairing code 1 MT:8IXS142C00KA0648G00
+    ```
+
+    </CodeGroup>
+  </Tab>
+</Tabs>
+
+After a successful PASE session, the controller prints:
+
+```
+Secure Session to Device Established
+```
+
+### Attestation flags
+
+Add these flags to any `pairing` command to control attestation behavior:
+
+| Flag | Description |
+|---|---|
+| `--paa-trust-store-path <path>` | Directory containing PAA certificates to match against the device's DAC/PAI |
+| `--cd-trust-store-path <path>` | Directory with keys to validate Certification Declarations |
+| `--only-allow-trusted-cd-keys true` | Disallow built-in test keys for CD verification |
+| `--bypass-attestation-verifier true` | Skip attestation checks (useful for development with unknown PAA) |
+
+### Forgetting a commissioned device
+
+```bash
+./chip-tool pairing unpair <node_id>
+```
+
+### Parsing a setup payload
+
+```bash
+# QR code payload
+./chip-tool payload parse-setup-payload MT:6FCJ142C00KA0648G00
+
+# Manual pairing code
+./chip-tool payload parse-setup-payload 34970112332
+```
+
+## Sending cluster commands
+
+The general pattern for any cluster command is:
+
+```bash
+./chip-tool <cluster_name> <command_name> [arguments...] <node_id> <endpoint_id>
+```
+
+### Common cluster commands
+
+<AccordionGroup>
+  <Accordion title="onoff — toggle lights and switches">
+    ```bash
+    # Turn on
+    ./chip-tool onoff on 1 1
+
+    # Turn off
+    ./chip-tool onoff off 1 1
+
+    # Toggle
+    ./chip-tool onoff toggle 1 1
+
+    # Turn on for a timed duration (ms), then auto-off
+    ./chip-tool onoff on-with-timed-off 0 5000 0 1 1
+    ```
+  </Accordion>
+  <Accordion title="levelcontrol — adjust brightness">
+    ```bash
+    # Move to a specific level (0–254), transition time in 100ms units, masks
+    ./chip-tool levelcontrol move-to-level 128 10 0 0 1 1
+
+    # Move to level with on/off side-effect
+    ./chip-tool levelcontrol move-to-level-with-on-off 200 5 0 0 1 1
+
+    # Step up by 10, transition time 3 (300ms)
+    ./chip-tool levelcontrol step 0 10 3 0 0 1 1
+
+    # Move continuously upward at rate 20
+    ./chip-tool levelcontrol move-with-on-off 0 20 0 0 1 1
+    ```
+  </Accordion>
+  <Accordion title="colorcontrol — set light color">
+    ```bash
+    # Move to hue 120 (green), direction 0, transition 10 (1s)
+    ./chip-tool colorcontrol move-to-hue 120 0 10 0 0 1 1
+
+    # Move to saturation 200, transition 10
+    ./chip-tool colorcontrol move-to-saturation 200 10 0 0 1 1
+
+    # Move to hue and saturation together
+    ./chip-tool colorcontrol move-to-hue-and-saturation 120 200 10 0 0 1 1
+
+    # Move to color temperature 4000K (mireds = 250)
+    ./chip-tool colorcontrol move-to-color-temperature 250 10 0 0 1 1
+    ```
+  </Accordion>
+  <Accordion title="doorlock — lock and unlock">
+    ```bash
+    # Lock door (requires timed interaction)
+    ./chip-tool doorlock lock-door 1 1 --timedInteractionTimeoutMs 1000
+
+    # Unlock door
+    ./chip-tool doorlock unlock-door 1 1 --timedInteractionTimeoutMs 1000
+
+    # Lock with PIN code
+    ./chip-tool doorlock lock-door 1 1 --timedInteractionTimeoutMs 1000 --PinCode 12345
+
+    # Set a user (operation=0 Add, index=1, name=Alice, uid=100, status=1, type=0, rule=0)
+    ./chip-tool doorlock set-user 0 1 Alice 100 1 0 0 1 1 --timedInteractionTimeoutMs 1000
+
+    # Set a PIN credential for user at index 1
+    ./chip-tool doorlock set-credential 0 '{"credentialType": 1, "credentialIndex": 1}' "12345" 1 null null 1 1 --timedInteractionTimeoutMs 1000
+    ```
+  </Accordion>
+  <Accordion title="temperaturemeasurement — read sensors">
+    ```bash
+    # Read current measured value
+    ./chip-tool temperaturemeasurement read measured-value 1 1
+
+    # Read min/max measured values
+    ./chip-tool temperaturemeasurement read min-measured-value 1 1
+    ./chip-tool temperaturemeasurement read max-measured-value 1 1
+    ```
+  </Accordion>
+  <Accordion title="basicinformation — device metadata">
+    ```bash
+    ./chip-tool basicinformation read vendor-name 1 0
+    ./chip-tool basicinformation read product-name 1 0
+    ./chip-tool basicinformation read software-version 1 0
+    ./chip-tool basicinformation read hardware-version 1 0
+    ./chip-tool basicinformation read node-label 1 0
+    ```
+  </Accordion>
+  <Accordion title="groups and groupsettings — multicast commands">
+    Configure a group on the device:
+
+    ```bash
+    # Add a group key set to the device
+    ./chip-tool groupkeymanagement key-set-write '{"groupKeySetID": 42, "groupKeySecurityPolicy": 0, "epochKey0": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf", "epochStartTime0": 2220000, "epochKey1": "d1d1d2d3d4d5d6d7d8d9dadbdcdddedf", "epochStartTime1": 2220001, "epochKey2": "d2d1d2d3d4d5d6d7d8d9dadbdcdddedf", "epochStartTime2": 2220002}' 1234 0
+
+    # Bind key to group
+    ./chip-tool groupkeymanagement write group-key-map '[{"groupId": 16705, "groupKeySetID": 42}]' 1234 0
+
+    # Add the device to group 0x4141
+    ./chip-tool groups add-group 0x4141 Light 1234 1
+    ```
+
+    Configure the chip-tool client for group commands:
+
+    ```bash
+    ./chip-tool groupsettings add-group TestName 0x4141
+    ./chip-tool groupsettings add-keysets 0xAAAA 0 0x000000000021dfe0 hex:d0d1d2d3d4d5d6d7d8d9dadbdcdddedf
+    ./chip-tool groupsettings bind-keyset 0x4141 0xAAAA
+    ```
+
+    Send a multicast command to group `0x4141`:
+
+    ```bash
+    ./chip-tool onoff on 0xffffffffffff4141 1
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Reading and writing attributes
+
+```bash
+# Read a single attribute
+./chip-tool <cluster_name> read <attribute_name> <node_id> <endpoint_id>
+
+# Write a single attribute
+./chip-tool <cluster_name> write <attribute_name> <value> <node_id> <endpoint_id>
+```
+
+Examples:
+
+```bash
+# Read the on/off state
+./chip-tool onoff read on-off 1 1
+
+# Write a node label to basic information cluster
+./chip-tool basicinformation write node-label "MySensor" 1 0
+
+# Read ACL from access control cluster
+./chip-tool accesscontrol read acl 1 0
+
+# Write ACL
+./chip-tool accesscontrol write acl '[{"fabricIndex": 1, "privilege": 5, "authMode": 2, "subjects": [112233], "targets": null}]' 1 0
+```
+
+### Using wildcards
+
+chip-tool supports wildcard values to read across all attributes, clusters, or endpoints in a single command:
+
+| Wildcard | Meaning |
+|---|---|
+| `0xFFFFFFFF` | All attributes or all clusters |
+| `0xFFFF` | All endpoints |
+
+```bash
+# Read all attributes on the doorlock cluster, endpoint 1
+./chip-tool doorlock read-by-id 0xFFFFFFFF 1 1
+
+# Read lock-state across all endpoints
+./chip-tool doorlock read lock-state 1 0xFFFF
+
+# Read all attributes on all clusters, endpoint 1 (using any command)
+./chip-tool any read-by-id 0xFFFFFFFF 0xFFFFFFFF 1 1
+
+# Read all attributes on all clusters across all endpoints
+./chip-tool any read-by-id 0xFFFFFFFF 0xFFFFFFFF 1 0xFFFF
+```
+
+## Subscribing to attributes and events
+
+Subscriptions require interactive mode so chip-tool stays running to receive updates.
+
+<Steps>
+  <Step title="Start interactive mode">
+    ```bash
+    ./chip-tool interactive start
+    ```
+  </Step>
+  <Step title="Subscribe to an attribute">
+    ```bash
+    >>> <cluster_name> subscribe <attribute_name> <min_interval_s> <max_interval_s> <node_id> <endpoint_id>
+    ```
+
+    Example — subscribe to door lock state, with updates no more than every 5s and at least every 10s:
+
+    ```bash
+    >>> doorlock subscribe lock-state 5 10 1 1
+    ```
+
+    chip-tool will print the current value immediately, then receive push notifications whenever the attribute changes.
+  </Step>
+  <Step title="Subscribe to an event">
+    ```bash
+    >>> <cluster_name> subscribe-event <event_name> <min_interval_s> <max_interval_s> <node_id> <endpoint_id>
+    ```
+
+    Example — subscribe to door lock alarm events:
+
+    ```bash
+    >>> doorlock subscribe-event door-lock-alarm 5 10 1 1
+    ```
+  </Step>
+</Steps>
+
+You can also subscribe using numeric IDs with `subscribe-by-id` and `subscribe-event-by-id`, or use the `any` command to subscribe across multiple clusters simultaneously:
+
+```bash
+./chip-tool any subscribe-by-id '0x0028,0x0028,0x0101' '5,6,0' 100 1000 1 '0,0,1' --keepSubscriptions true
+```
+
+## Multi-fabric (multi-admin) scenario
+
+A single Matter device can join multiple fabrics and be controlled by multiple administrators simultaneously.
+
+<Steps>
+  <Step title="Commission to the first fabric">
+    Commission the device normally using the `alpha` commissioner (default).
+  </Step>
+  <Step title="Open a commissioning window">
+    The first administrator opens a new commissioning window on the already-paired device:
+
+    ```bash
+    ./chip-tool pairing open-commissioning-window <node_id> 1 300 1000 2365
+    ```
+
+    Parameters: `<node_id>`, option (`1` = Enhanced, `0` = Basic), window timeout (seconds), PBKDF iterations, discriminator.
+
+    The output contains the new manual pairing code and QR payload:
+
+    ```
+    CHIP:CTL: Manual pairing code: [36281602573]
+    CHIP:CTL: SetupQRCode: [MT:4CT91AFN00YHEE7E300]
+    ```
+  </Step>
+  <Step title="Commission to a second fabric">
+    In a second chip-tool instance, use the `beta` commissioner:
+
+    ```bash
+    ./chip-tool pairing code 1 36281602573 --commissioner-name beta
+    ```
+  </Step>
+  <Step title="Control from either fabric">
+    Send commands from each commissioner independently:
+
+    ```bash
+    ./chip-tool onoff toggle 1 1 --commissioner-name alpha
+    ./chip-tool onoff toggle 1 1 --commissioner-name beta
+    ```
+
+    Valid commissioner names: `alpha`, `beta`, `gamma`, and integers ≥ 4.
+  </Step>
+</Steps>
+
+### Commissioner flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--commissioner-name <name>` | `alpha` | Selects the fabric/commissioner to use |
+| `--commissioner-nodeid <id>` | `112233` | Node ID for the commissioner on the selected fabric |
+
+<Warning>
+  If you commissioned with a custom `--commissioner-nodeid`, you must pass that same flag on every subsequent command, or update the device's ACL. The default fallback node ID `112233` will be used otherwise, causing communication failures.
+</Warning>
+
+## Discovery
+
+```bash
+# Discover all commissionable Matter devices on the network
+./chip-tool discover commissionables
+
+# Discover all Matter commissioners
+./chip-tool discover commissioners
+
+# Resolve a node's DNS-SD record and update the controller's address cache
+./chip-tool discover resolve <node_id> <fabric_id>
+```
+
+## Running the built-in test suite
+
+chip-tool includes a compiled-in test suite for validating device behavior:
+
+```bash
+# List available tests
+./chip-tool tests
+
+# Run a specific test against a commissioned device
+./chip-tool tests TestCluster --nodeId 333221
+```
+
+Example workflow:
+
+```bash
+# Clean state
+rm -fr /tmp/chip_*
+
+# Start the all-clusters test app
+./out/debug/standalone/chip-all-clusters-app
+
+# Commission it
+./chip-tool pairing onnetwork 333221 20202021
+
+# Run a test suite
+./chip-tool tests TestCluster --nodeId 333221
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Timeout errors">
+    Increase the timeout with `--timeout <seconds>`. The maximum is 65535.
+
+    ```bash
+    ./chip-tool onoff on 1 1 --timeout 30
+    ```
+
+    In single-command mode, a new CASE session is established per command. Switch to interactive mode to reuse sessions and avoid repeated connection overhead.
+  </Accordion>
+  <Accordion title="Stale configuration or commissioning failures">
+    Delete cached state and retry:
+
+    ```bash
+    rm -f /tmp/chip_tool_config.ini /tmp/chip_tool_kvs /tmp/chip_counters.ini
+    ```
+
+    Or use a separate storage directory:
+
+    ```bash
+    ./chip-tool pairing ble-wifi 1 MySSID pass 20202021 3840 --storage-directory /tmp/my-chip-tool
+    ```
+  </Accordion>
+  <Accordion title="Bluetooth adapter selection">
+    On Linux with multiple Bluetooth adapters, select one explicitly:
+
+    ```bash
+    ./chip-tool pairing ble-wifi 1 MySSID pass 20202021 3840 --ble-controller 2
+    ```
+
+    The selector is platform-specific (on Linux, this corresponds to the `hciN` interface index).
+  </Accordion>
+  <Accordion title="Message tracing for test automation">
+    Capture secure messages to a file:
+
+    ```bash
+    ./chip-tool pairing ble-wifi 1 MySSID pass 20202021 3840 --trace_file trace.log
+    ```
+
+    Print trace data to the console alongside automation logs:
+
+    ```bash
+    ./chip-tool pairing ble-wifi 1 MySSID pass 20202021 3840 --trace_log 1
+    ```
+  </Accordion>
+  <Accordion title="Listing available clusters and commands">
+    ```bash
+    # List all clusters
+    ./chip-tool
+
+    # List all commands for a cluster
+    ./chip-tool onoff
+
+    # List all readable attributes for a cluster
+    ./chip-tool onoff read
+
+    # Show required arguments for a specific command
+    ./chip-tool onoff on
+    ```
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,285 @@
+---
+title: "Android"
+description: "Build the Matter Android SDK, CHIPTool app, and CHIPTest app. Covers NDK requirements, Gradle configuration, Java/Kotlin bindings, and build commands."
+---
+
+The Matter SDK ships with a complete Android integration that exposes the Matter stack to Java and Kotlin applications through a JNI layer. The primary deliverables are:
+
+- **CHIPTool** — An Android app for commissioning and controlling Matter accessories. It can scan QR codes, read NFC onboarding tags, commission devices, send On/Off cluster commands, and send echo requests.
+- **CHIPTest** — An Android app that runs the Matter unit test suite on-device.
+- **Android SDK (CHIP SDK)** — The `src/controller/java` library that provides `ChipDeviceController` and related classes for embedding Matter support in any Android app.
+
+Source for both apps lives in `examples/android/`:
+
+```
+examples/android/
+├── CHIPTool/      # Commissioning and control app
+└── CHIPTest/      # Unit test runner app
+```
+
+## Requirements
+
+### Android SDK and NDK
+
+You need **Android SDK 34** and **NDK 28.2.13676358**. Install them through Android Studio or the command-line tools.
+
+<Tabs>
+  <Tab title="Android Studio">
+    1. Open **Tools → SDK Manager → SDK Tools**.
+    2. Check **Show Package Details**.
+    3. Select **NDK (Side by Side) → 28.2.13676358** and click **Apply**.
+    4. Install **Android SDK Command Line Tools 10.0** from the same tab.
+    5. Install **Android 14.0 (API Level 34)** from the **SDK Platforms** tab.
+  </Tab>
+  <Tab title="Command line">
+    ```bash
+    # Install NDK via sdkmanager
+    sdkmanager "ndk;28.2.13676358" \
+               "cmdline-tools;10.0" \
+               "platforms;android-34"
+    ```
+  </Tab>
+</Tabs>
+
+Set environment variables so the build scripts can locate the SDK and NDK:
+
+<CodeGroup>
+
+```bash Linux
+export ANDROID_HOME=~/Android/Sdk
+export ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.2.13676358
+```
+
+```bash macOS
+export ANDROID_HOME=~/Library/Android/sdk
+export ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/28.2.13676358
+```
+
+</CodeGroup>
+
+### JDK 17
+
+All Android projects use **Gradle 8.7**, **Android Gradle Plugin 8.5.1**, and **JDK 17**.
+
+<CodeGroup>
+
+```bash Linux (apt)
+sudo apt-get install openjdk-17-jdk
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+```
+
+```bash macOS (sdkman)
+sdk install java 17.0.14-tem
+```
+
+</CodeGroup>
+
+### Kotlin compiler
+
+The build requires `kotlinc` on `$PATH`.
+
+<CodeGroup>
+
+```bash Linux
+cd /usr/lib
+wget -q https://github.com/JetBrains/kotlin/releases/download/v2.1.10/kotlin-compiler-2.1.10.zip
+unzip kotlin-compiler-*.zip
+rm kotlin-compiler-*.zip
+rm -f kotlinc/bin/*.bat
+export PATH=$PATH:/usr/lib/kotlinc/bin
+```
+
+```bash macOS (sdkman)
+sdk install kotlin 2.1.10
+```
+
+</CodeGroup>
+
+### Target CPU / ABI mapping
+
+| ABI | `TARGET_CPU` value |
+|---|---|
+| `armeabi-v7a` | `arm` |
+| `arm64-v8a` | `arm64` |
+| `x86` | `x86` |
+| `x86_64` | `x64` |
+
+Use the `TARGET_CPU` value when picking a `build_examples.py` target or when running the IDE helper script.
+
+## Preparing the build
+
+<Steps>
+  <Step title="Check out the repository">
+    ```bash
+    git clone https://github.com/project-chip/connectedhomeip.git
+    cd connectedhomeip
+    ```
+  </Step>
+
+  <Step title="Bootstrap the environment (first time only)">
+    ```bash
+    source scripts/bootstrap.sh
+    ```
+  </Step>
+</Steps>
+
+## Building CHIPTool
+
+<Tabs>
+  <Tab title="From build_examples.py (recommended)">
+    This is the simplest approach. Run from the repository root:
+
+    ```bash
+    ./scripts/build/build_examples.py \
+      --target android-arm64-chip-tool \
+      build
+    ```
+
+    The debug APK is written to:
+
+    ```
+    out/android-arm64-chip-tool/outputs/apk/debug/app-debug.apk
+    ```
+
+    Install it on a connected device or emulator:
+
+    ```bash
+    adb install out/android-arm64-chip-tool/outputs/apk/debug/app-debug.apk
+    ```
+
+    Other `TARGET_CPU` values produce targets such as `android-arm-chip-tool`, `android-x86-chip-tool`, and `android-x64-chip-tool`.
+  </Tab>
+
+  <Tab title="From Android Studio">
+    Building from Android Studio lets you edit the core C++ Matter code in-IDE.
+
+    1. Run the IDE helper script to generate the native libraries:
+
+        ```bash
+        TARGET_CPU=arm64 ./scripts/examples/android_app_ide.sh
+        ```
+
+    2. Open `examples/android/CHIPTool/gradle.properties` and set:
+
+        ```properties
+        matterSdkSourceBuild=true
+        matterBuildSrcDir=../../../../out/android_arm64
+        matterSourceBuildAbiFilters=arm64-v8a
+        ```
+
+    3. Open the project in Android Studio and run **File → Sync Project with Gradle Files**.
+
+    4. Click **Make Project** or build from the command line:
+
+        ```bash
+        cd examples/android/CHIPTool
+        ./gradlew build
+        ```
+
+    The debug APK is produced at:
+
+    ```
+    examples/android/CHIPTool/app/build/outputs/apk/debug/app-debug.apk
+    ```
+
+    Install it:
+
+    ```bash
+    adb install examples/android/CHIPTool/app/build/outputs/apk/debug/app-debug.apk
+    # or
+    (cd examples/android/CHIPTool && ./gradlew installDebug)
+    ```
+  </Tab>
+</Tabs>
+
+## Building CHIPTest
+
+CHIPTest can only be built from the command line:
+
+```bash
+./scripts/build/build_examples.py \
+  --target android-arm64-chip-test \
+  build
+```
+
+To target a different test library, edit `matterUTestLib` in `examples/android/CHIPTest/gradle.properties` before building.
+
+## How Java/Kotlin bindings are generated
+
+The Android SDK bindings are not hand-written. They are generated from the Matter data model at build time using the ZAP tool and code-generation templates located in `src/controller/java/`. The flow is:
+
+1. **ZAP** reads cluster XML definitions and generates C++ attribute/command stubs.
+2. **JNI glue code** in `src/controller/java/` wraps the C++ `ChipDeviceController` and `MatterController` classes, exposing them to Java.
+3. **Gradle** compiles the generated Java sources alongside the hand-written Kotlin code and links the native `.so` shared library.
+
+The resulting AAR (Android Archive) exposes:
+
+- `chip.devicecontroller.ChipDeviceController` — the central class for commissioning, sending commands, and reading attributes.
+- `chip.devicecontroller.MatterController` — a Kotlin-friendly wrapper over `ChipDeviceController`.
+- `chip.devicecontroller.model.*` — data model classes generated from the cluster definitions.
+
+<Note>
+The native `.so` library (`libCHIP.so`) bundles the full Matter C++ stack compiled for the target ABI. If you change any C++ Matter code, you must re-run `build_examples.py` or `android_app_ide.sh` and re-sync the Gradle project.
+</Note>
+
+## Available Android build targets
+
+`build_examples.py` recognises the following Android targets:
+
+| Target | Output |
+|---|---|
+| `android-arm64-chip-tool` | CHIPTool APK for ARM64 |
+| `android-arm-chip-tool` | CHIPTool APK for ARMv7 |
+| `android-x64-chip-tool` | CHIPTool APK for x86_64 |
+| `android-x86-chip-tool` | CHIPTool APK for x86 |
+| `android-arm64-chip-test` | CHIPTest APK for ARM64 |
+| `android-arm-chip-test` | CHIPTest APK for ARMv7 |
+
+```bash
+# Build for multiple ABIs in one invocation
+./scripts/build/build_examples.py \
+  --target android-arm64-chip-tool \
+  --target android-arm-chip-tool \
+  build
+```
+
+## Commissioning a device with CHIPTool
+
+<Steps>
+  <Step title="Enable Bluetooth and Location on the phone">
+    CHIPTool uses BLE to discover and commission the accessory device. Both Bluetooth and Location services must be enabled on the Android device.
+  </Step>
+
+  <Step title="Grant permissions">
+    Navigate to **Settings → Apps → CHIPTool → Permissions** and grant **Camera** and **Location**.
+  </Step>
+
+  <Step title="Scan the QR code">
+    Tap **PROVISION CHIP DEVICE WITH WI-FI** (or Thread), then point the camera at the QR code displayed by the accessory.
+  </Step>
+
+  <Step title="Enter network credentials">
+    Enter your Wi-Fi SSID and password on the network credentials screen and tap **SAVE NETWORK**. The app will commission the device and return to the main menu.
+  </Step>
+
+  <Step title="Send commands">
+    From the main screen, tap **LIGHT ON/OFF & LEVEL CLUSTER** to send on, off, and toggle commands to the commissioned device.
+  </Step>
+</Steps>
+
+## Example applications
+
+<CardGroup cols={2}>
+  <Card title="examples/android/CHIPTool" icon="mobile" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/android/CHIPTool">
+    Full source for the CHIPTool Android commissioning app.
+  </Card>
+  <Card title="examples/android/CHIPTest" icon="flask" href="https://github.com/project-chip/connectedhomeip/tree/master/examples/android/CHIPTest">
+    On-device unit test runner for the Matter Android SDK.
+  </Card>
+  <Card title="src/controller/java" icon="code" href="https://github.com/project-chip/connectedhomeip/tree/master/src/controller/java">
+    Java/Kotlin bindings and JNI glue code for the Matter stack.
+  </Card>
+  <Card title="Android building guide" icon="book" href="https://github.com/project-chip/connectedhomeip/blob/master/docs/platforms/android/android_building.md">
+    Upstream building guide in the connectedhomeip repository.
+  </Card>
+</CardGroup>

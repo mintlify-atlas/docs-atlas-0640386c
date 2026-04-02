@@ -1,0 +1,167 @@
+---
+title: 'Testing overview'
+description: 'An introduction to the three testing approaches in the Matter SDK: Python-based integration tests, YAML declarative tests, and C++ unit tests.'
+---
+
+The Matter SDK provides three complementary testing mechanisms. Each targets a different level of the stack and serves a different purpose in the development and certification workflow.
+
+<CardGroup cols={3}>
+  <Card title="Python tests" icon="python" href="/testing/python-testing">
+    Full-featured integration tests using the Python chip-device-ctrl framework and Mobly.
+  </Card>
+  <Card title="YAML tests" icon="file-code" href="/testing/yaml-tests">
+    Declarative, human-readable test scripts backed by the chip-tool controller.
+  </Card>
+  <Card title="Unit tests" icon="flask-conical" href="/testing/unit-testing">
+    Fast C++ tests for cluster logic using the pw_unit_test (GoogleTest) framework.
+  </Card>
+</CardGroup>
+
+## Integration and certification tests
+
+Integration tests exercise the entire software stack using the same mechanisms as a standard Matter controller. The device under test (DUT) is treated as a black box — the test interacts with it over the Matter protocol just as a real controller would.
+
+All certification tests are integration tests. For certified products, the DUT is tested against one of two SDK controller implementations:
+
+- **chip-tool** — used by YAML tests via a Python-based runner
+- **Python controller (ChipDeviceCtrl)** — used by Python framework tests
+
+```
+┌─────────────────────────────────┐
+│         Test runner             │
+│  (Python script / YAML runner)  │
+└────────────────┬────────────────┘
+                 │  Matter protocol (CASE/PASE)
+                 ▼
+┌─────────────────────────────────┐
+│        Device under test        │
+│   (example app / real device)   │
+└─────────────────────────────────┘
+```
+
+### Choosing between Python and YAML
+
+<Tabs>
+  <Tab title="Use Python when…">
+    - You need full programming language control flow (loops, conditionals, branches)
+    - The test involves multi-fabric or multi-controller scenarios
+    - You need access to commissioning APIs, certificate authority management, or subscription callbacks
+    - The test requires deferred failure collection across many independent steps
+    - You are writing a conformance test (TC_DeviceBasicComposition, TC_DeviceConformance)
+  </Tab>
+  <Tab title="Use YAML when…">
+    - The test is a straightforward sequence of read/write/command steps
+    - Readability for ATLs and test plan reviewers is the primary concern
+    - You want a simple format without Python boilerplate
+    - The conditional logic required is limited to PICS gating
+  </Tab>
+</Tabs>
+
+The SDK's certification directory (`src/app/tests/suites/certification/`) contains hundreds of YAML tests. Python tests live in `src/python_testing/`.
+
+## Unit tests
+
+Unit tests run against small, isolated pieces of business logic. They do not use an external controller and instead test at the public interface of a class or function. For clusters, this requires an API that separates cluster logic from the global Ember and message-delivery layers.
+
+```
+┌─────────────────────────────────┐
+│       Unit test binary          │
+│  (pw_unit_test / GoogleTest)    │
+│                                 │
+│  ┌───────────────────────────┐  │
+│  │   Cluster implementation  │  │
+│  └───────────────────────────┘  │
+└─────────────────────────────────┘
+```
+
+Unit tests are compiled and run as part of the build. Any test added to a `chip_test_suite` BUILD target is automatically included in CI.
+
+**Advantages of unit tests:**
+
+- Much faster than integration tests — no device bring-up required
+- Can exercise specific error conditions that are hard to trigger over the wire (e.g., out-of-memory paths)
+- Can test feature combinations that are not present in any example application
+
+## PICS and PIXIT
+
+### PICS (Protocol Implementation Conformance Statement)
+
+PICS codes are binary values that describe the presence or absence of a specific capability on a device. Each cluster defines a PICS prefix and a set of codes for features, attributes, commands, and events.
+
+| Code format | Meaning |
+|-------------|---------|
+| `ANC.S` | Device implements ANeatCluster as a server |
+| `ANC.S.F00` | Feature bit 0 is implemented on the server |
+| `ANC.S.A0000` | Attribute 0x0000 is implemented on the server |
+| `ANC.S.C00.Rsp` | Command 0x00 is accepted on the server |
+| `ANC.C` | Device supports an ANeatCluster client |
+
+PICS are used in two ways in test scripts:
+
+1. **Top-level PICS** — gates whether an entire test case runs at all (e.g., only run an On/Off test if `OO.S` is set)
+2. **Step-level PICS** — gates individual test steps for optional elements
+
+In the CI, the PICS file at `src/app/tests/suites/certification/ci-pics-values` is used for all test runs.
+
+### PIXIT (Protocol Implementation eXtra Information for Testing)
+
+PIXIT values are implementation-defined conditions required by a test that cannot be read from the device. Examples include test event trigger keys, threshold values, and network credentials.
+
+In Python tests, PIXITs are passed on the command line using `--int-arg`, `--bool-arg`, `--string-arg`, etc.:
+
+```bash
+python3 src/python_testing/TC_ACE_1_2.py \
+  --commissioning-method on-network \
+  --qr-code MT:-24J0AFN00KA0648G00 \
+  --int-arg PIXIT.ACE.APPENDPOINT:1 \
+  --string-arg PIXIT.ACE.APPCLUSTER:OnOff
+```
+
+In YAML tests, PIXITs are modeled as config variables that can be overridden on the command line or set in the test harness configuration.
+
+## How CI tests are run
+
+### Python tests in CI
+
+Python tests declare their CI configuration in a structured comment block at the top of the test file, between `# === BEGIN CI TEST ARGUMENTS ===` and `# === END CI TEST ARGUMENTS ===` markers. This YAML block specifies the app to launch, its arguments, and the script arguments:
+
+```python
+# === BEGIN CI TEST ARGUMENTS ===
+# test-runner-runs:
+#   run1:
+#     app: ${ALL_CLUSTERS_APP}
+#     app-args: --discriminator 1234 --KVS kvs1
+#     script-args: >
+#       --storage-path admin_storage.json
+#       --commissioning-method on-network
+#       --discriminator 1234
+#       --passcode 20202021
+#       --PICS src/app/tests/suites/certification/ci-pics-values
+#     factory-reset: true
+#     quiet: true
+# === END CI TEST ARGUMENTS ===
+```
+
+The CI runner parses these blocks and uses `run_python_test.py` with the `--load-from-env` flag to execute each run.
+
+### YAML tests in CI
+
+YAML tests placed in `src/app/tests/suites/certification/` are run automatically in CI against the `all-clusters` application. Tests can declare a `CI:` block to run against alternative applications:
+
+```yaml
+CI:
+    - name: "Test against all clusters app"
+      app: all-clusters
+    - name: "Test against RVC app"
+      app: rvc
+```
+
+To exclude a test that is still under development, add it to `_GetInDevelopmentTests` in `scripts/tests/chiptest/__init__.py`.
+
+### Unit tests in CI
+
+Unit tests are included in CI automatically when they are registered in a `chip_test_suite` target in a `BUILD.gn` file. The CI runs `./gn_build.sh`, which compiles and executes all registered unit test suites.
+
+<Note>
+  All CI test runs use the PICS file at `src/app/tests/suites/certification/ci-pics-values`. When writing tests, use `PICS_SDK_CI_ONLY` to gate steps that will fail on CI but are required during manual certification testing.
+</Note>

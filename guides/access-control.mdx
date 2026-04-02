@@ -1,0 +1,343 @@
+---
+title: "Access control"
+description: "How Matter's Access Control mechanism works: privilege levels, subjects, targets, the ACL attribute, and how to read and write ACLs using chip-tool and matter-repl."
+---
+
+Every Interaction Model operation in Matter — reading attributes, subscribing to events, writing attributes, invoking commands — is gated by the **Access Control** mechanism. If a client lacks sufficient privilege for the requested operation, the server responds with status `0x7E` (Access Denied).
+
+This guide explains the data structures that govern access, how the initial administrative privilege is established during commissioning, and how to manage Access Control Lists (ACLs) with `chip-tool` and `matter-repl`.
+
+---
+
+## How access control works
+
+The **Access Control Cluster** (cluster ID `0x001F`) is always present on endpoint 0 of every Matter node. It exposes the `ACL` attribute: a fabric-scoped list of Access Control Entries (ACEs). Each ACE grants a named privilege to a set of subjects over a set of targets.
+
+When a client sends an Interaction Model request, the Matter stack evaluates each ACE on the server node for the client's fabric:
+
+1. The authentication mode (CASE or Group) must match.
+2. The client's Node ID (or group membership, or CAT) must be in the Subjects list, or Subjects must be empty (wildcard).
+3. The requested cluster/endpoint must match the Targets list, or Targets must be null (wildcard).
+4. The required privilege for the operation must be ≤ the privilege granted by the ACE.
+
+If any ACE satisfies all four conditions, the operation proceeds.
+
+---
+
+## Privilege levels
+
+Privileges are ordered from least to most permissive. An ACE granting a higher privilege also subsumes all lower ones:
+
+| Numeric value | Name | Typical operations |
+|:---:|---|---|
+| 1 | **View** | Read attributes and events |
+| 3 | **Operate** | Write writable attributes; invoke non-admin commands |
+| 4 | **Manage** | Install credentials, manage groups |
+| 5 | **Administer** | Manage ACLs, commissioning operations |
+
+<Note>
+  A `ProxyView` privilege (value 2) is defined in the specification but is not yet supported in the Matter SDK.
+</Note>
+
+By default, `View` is required to read attributes or events, and `Operate` is required to write attributes or invoke commands. Clusters such as Access Control itself require `Administer` for all operations.
+
+---
+
+## ACL entry structure
+
+Each ACE has four fields:
+
+### Privilege
+
+One of the values in the table above.
+
+### AuthMode
+
+The authentication channel the ACE applies to:
+
+| Value | Name |
+|:---:|---|
+| 2 | CASE (certificate-based node-to-node) |
+| 3 | Group (multicast group messaging) |
+
+### Subjects
+
+A list of identifiers for who the ACE applies to:
+
+- For **CASE** mode: Node IDs (64-bit integers), or a **Case Authenticated Tag (CAT)** — a compound value that allows an entire class of nodes sharing a tag in their operational certificate to be addressed collectively.
+- For **Group** mode: Group IDs.
+
+An empty Subjects list is a wildcard — the ACE applies to any subject using the specified `AuthMode`.
+
+### Targets
+
+A list of structured entries, each with:
+
+- `Cluster` — cluster ID (nullable)
+- `Endpoint` — endpoint ID (nullable; mutually exclusive with `DeviceType`)
+- `DeviceType` — device type ID (nullable; mutually exclusive with `Endpoint`)
+
+At least one field must be non-null. A null Targets list means the ACE applies to every cluster and endpoint on the node.
+
+<Note>
+  Specifying `DeviceType` in targets is not yet supported in the Matter SDK.
+</Note>
+
+---
+
+## Limits
+
+The specification mandates that every implementation support at least:
+
+- **3 ACEs per fabric**
+- **4 subjects per ACE**
+- **3 targets per ACE**
+
+In the SDK, these can be raised in `CHIPConfig.h` or per-application in `CHIPProjectAppConfig.h`:
+
+```cpp
+#define CHIP_CONFIG_EXAMPLE_ACCESS_CONTROL_MAX_ENTRIES_PER_FABRIC   3
+#define CHIP_CONFIG_EXAMPLE_ACCESS_CONTROL_MAX_SUBJECTS_PER_ENTRY   4
+#define CHIP_CONFIG_EXAMPLE_ACCESS_CONTROL_MAX_TARGETS_PER_ENTRY    3
+```
+
+---
+
+## Initial Administer privilege from commissioning
+
+During PASE-based commissioning, the commissioner has an implicit `Administer` privilege over the PASE channel. It uses this to invoke the `AddNOC` command, which commissions the node onto the fabric.
+
+`AddNOC` accepts a `CaseAdminNode` argument. After issuing the Node Operational Certificate, it automatically installs an ACL entry granting `Administer` privilege (via CASE) to the specified subject. That subject can be:
+
+- A **single Node ID** — only that controller is an administrator.
+- A **CAT** — all controllers whose NOC contains the CAT are administrators.
+
+After commissioning, administrators manage ACLs by writing the `ACL` attribute on endpoint 0.
+
+<Warning>
+  When writing the `ACL` attribute, the entire list must be written atomically. ACEs take effect immediately as they are processed. Always place an ACE that grants you `Administer` privilege as the **first** entry in the list, or you risk losing administrative access mid-write.
+</Warning>
+
+---
+
+## Case studies
+
+### Single administrator
+
+```text
+Privilege:  Administer (5)
+AuthMode:   CASE (2)
+Subjects:   [112233]
+Targets:    null
+```
+
+Node `112233` has full administrative access to the device.
+
+### Multiple administrators via CAT
+
+```text
+Privilege:  Administer (5)
+AuthMode:   CASE (2)
+Subjects:   [0xFFFFFFFD00010001]
+Targets:    null
+```
+
+Any node whose operational certificate contains CAT `0xFFFFFFFD00010001` is an administrator.
+
+### Read-only client controllers
+
+```text
+Privilege:  View (1)
+AuthMode:   CASE (2)
+Subjects:   [4444, 5555, 6666]
+Targets:    null
+```
+
+Nodes `4444`, `5555`, and `6666` can read attributes and subscribe to events across the entire node (subject to per-cluster privilege requirements).
+
+### Group messaging with scoped targets
+
+```text
+Privilege:  Operate (3)
+AuthMode:   Group (3)
+Subjects:   [123, 456]
+Targets:    [{cluster: 6},
+             {endpoint: 1},
+             {cluster: 8, endpoint: 2}]
+```
+
+Members of groups 123 and 456 can invoke On/Off (cluster 6) commands on any endpoint, invoke any cluster on endpoint 1, and invoke Level Control (cluster 8) commands on endpoint 2.
+
+---
+
+## Managing ACLs with chip-tool
+
+### Reading the current ACL
+
+```bash
+./out/debug/standalone/chip-tool accesscontrol read acl 1 0
+```
+
+Example output after commissioning (Administer ACE auto-installed with `CaseAdminNode=112233`):
+
+```
+Endpoint: 0 Cluster: 0x0000_001F Attribute 0x0000_0000 DataVersion: 2578401031
+  ACL: 1 entries
+    [1]: {
+      FabricIndex: 1
+      Privilege: 5
+      AuthMode: 2
+      Subjects: 1 entries
+        [1]: 112233
+      Targets: null
+    }
+```
+
+### Installing a CASE ACL
+
+The JSON argument must include all fields (even nulls). The `fabricIndex` field is required by chip-tool syntax but is ignored on write — the server fills in the correct value.
+
+```bash
+./out/debug/standalone/chip-tool accesscontrol write acl \
+  '[
+    {"fabricIndex": 0, "privilege": 5, "authMode": 2,
+     "subjects": [112233], "targets": null},
+    {"fabricIndex": 0, "privilege": 1, "authMode": 2,
+     "subjects": [4444, 5555, 6666], "targets": null}
+  ]' 1 0
+```
+
+### Installing a Group ACL with scoped targets
+
+```bash
+./out/debug/standalone/chip-tool accesscontrol write acl \
+  '[
+    {"fabricIndex": 0, "privilege": 5, "authMode": 2,
+     "subjects": [112233], "targets": null},
+    {"fabricIndex": 0, "privilege": 1, "authMode": 2,
+     "subjects": [4444, 5555, 6666], "targets": null},
+    {"fabricIndex": 0, "privilege": 3, "authMode": 3,
+     "subjects": [123, 456],
+     "targets": [
+       {"cluster": 6,    "endpoint": null, "deviceType": null},
+       {"cluster": null, "endpoint": 1,    "deviceType": null},
+       {"cluster": 8,    "endpoint": 2,    "deviceType": null}
+     ]}
+  ]' 1 0
+```
+
+### chip-tool numeric reference
+
+<Tabs>
+  <Tab title="Privilege values">
+    | Name | Value |
+    |------|:-----:|
+    | View | 1 |
+    | Operate | 3 |
+    | Manage | 4 |
+    | Administer | 5 |
+  </Tab>
+  <Tab title="AuthMode values">
+    | Name | Value |
+    |------|:-----:|
+    | CASE | 2 |
+    | Group | 3 |
+  </Tab>
+  <Tab title="Common cluster IDs">
+    | Cluster | ID |
+    |---------|:--:|
+    | On/Off | 6 |
+    | Level Control | 8 |
+    | Descriptor | 29 |
+    | Binding | 30 |
+    | Access Control | 31 |
+    | Basic Information | 40 |
+    | OTA Software Update Requestor | 41 |
+  </Tab>
+</Tabs>
+
+---
+
+## Managing ACLs with matter-repl
+
+The `matter-repl` Python REPL uses strongly typed objects and allows null fields to be omitted.
+
+### Reading the current ACL
+
+```python
+await devCtrl.ReadAttribute(1, [(0, Clusters.AccessControl.Attributes.Acl)])
+```
+
+### Installing a CASE ACL
+
+```python
+await devCtrl.WriteAttribute(1, [(0, Clusters.AccessControl.Attributes.Acl([
+    Clusters.AccessControl.Structs.AccessControlEntryStruct(
+        privilege=Clusters.AccessControl.Enums.AccessControlEntryPrivilegeEnum.kAdminister,
+        authMode=Clusters.AccessControl.Enums.AccessControlEntryAuthModeEnum.kCase,
+        subjects=[1],
+    ),
+    Clusters.AccessControl.Structs.AccessControlEntryStruct(
+        privilege=Clusters.AccessControl.Enums.AccessControlEntryPrivilegeEnum.kView,
+        authMode=Clusters.AccessControl.Enums.AccessControlEntryAuthModeEnum.kCase,
+        subjects=[4444, 5555, 6666],
+    ),
+]))])
+```
+
+### Installing a Group ACL with scoped targets
+
+```python
+await devCtrl.WriteAttribute(1, [(0, Clusters.AccessControl.Attributes.Acl([
+    Clusters.AccessControl.Structs.AccessControlEntryStruct(
+        privilege=Clusters.AccessControl.Enums.AccessControlEntryPrivilegeEnum.kAdminister,
+        authMode=Clusters.AccessControl.Enums.AccessControlEntryAuthModeEnum.kCase,
+        subjects=[1],
+    ),
+    Clusters.AccessControl.Structs.AccessControlEntryStruct(
+        privilege=Clusters.AccessControl.Enums.AccessControlEntryPrivilegeEnum.kView,
+        authMode=Clusters.AccessControl.Enums.AccessControlEntryAuthModeEnum.kCase,
+        subjects=[4444, 5555, 6666],
+    ),
+    Clusters.AccessControl.Structs.AccessControlEntryStruct(
+        privilege=Clusters.AccessControl.Enums.AccessControlEntryPrivilegeEnum.kOperate,
+        authMode=Clusters.AccessControl.Enums.AccessControlEntryAuthModeEnum.kGroup,
+        subjects=[123, 456],
+        targets=[
+            Clusters.AccessControl.Structs.AccessControlTargetStruct(cluster=Clusters.OnOff.id),
+            Clusters.AccessControl.Structs.AccessControlTargetStruct(endpoint=1),
+            Clusters.AccessControl.Structs.AccessControlTargetStruct(
+                cluster=Clusters.LevelControl.id, endpoint=2
+            ),
+        ],
+    ),
+]))])
+```
+
+---
+
+## OTA update ACL example
+
+When preparing an OTA update, the OTA Provider node needs `Operate` privilege on the OTA Software Update Requestor cluster (cluster ID 41) of the device. Set this ACL on the provider node so the device can query it:
+
+```bash
+./out/chiptool/chip-tool accesscontrol write acl \
+  '[
+    {"privilege": 5, "authMode": 2,
+     "subjects": [112233], "targets": null},
+    {"fabricIndex": 1, "privilege": 3, "authMode": 2,
+     "subjects": [1000],
+     "targets": [{"cluster": 41, "endpoint": null, "deviceType": null}]}
+  ]' 2000 0
+```
+
+Here `112233` is the chip-tool controller, `1000` is the device (OTA Requestor), and `2000` is the OTA Provider node.
+
+<CardGroup cols={2}>
+  <Card title="Fabric and multi-controller" href="/guides/fabric-and-multicontroller">
+    Understand fabrics, multi-fabric commissioning, and fabric-scoped data.
+  </Card>
+  <Card title="OTA updates" href="/guides/ota-updates">
+    Step-by-step guide to performing an over-the-air firmware update.
+  </Card>
+</CardGroup>

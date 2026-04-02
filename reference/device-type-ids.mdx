@@ -1,0 +1,277 @@
+---
+title: "Device Type IDs"
+description: "Reference for Matter device type IDs — what they are, how they define endpoint composition, and a complete table of all device types defined in the Matter specification."
+---
+
+## What are Device Type IDs?
+
+In Matter, every endpoint on a device declares one or more **device types**. A device type is a standardized template defined in the Matter specification that prescribes which clusters an endpoint must (and may) implement, along with minimum conformance requirements for each cluster's attributes and commands.
+
+Device types are identified by a **device type ID** — a numeric value assigned by the Connectivity Standards Alliance (CSA). Device type IDs allow controllers and ecosystems to understand a device's capabilities without having to read and interpret every cluster individually.
+
+### How Device Type IDs are Used
+
+When a Matter device is commissioned, its Descriptor cluster (cluster `0x001D`) on each endpoint reports:
+
+- The list of device types (with IDs and revision numbers) implemented by that endpoint
+- The list of server and client clusters on the endpoint
+- The list of parts (sub-endpoints) for aggregators
+
+A controller or app that receives device type `0x0100` (On/Off Light) knows that the endpoint supports at minimum the On/Off cluster (`0x0006`), the Identify cluster (`0x0003`), and the Groups cluster (`0x0004`).
+
+### Device Type IDs in ZAP
+
+When editing a `.zap` file, you assign device types to each endpoint through the ZAP GUI's endpoint editor. The available device types come from the cluster XML definitions in `src/app/zap-templates/zcl/data-model/chip/`.
+
+<Note>
+The device type ID table in this page is auto-generated from the spec XML by `python scripts/generate_spec_xml.py`. The canonical source is the Matter specification itself.
+</Note>
+
+## Device Type ID Ranges
+
+| Range | Description |
+|---|---|
+| `0x0000`–`0x7FFF` | Standard device types defined by the CSA Matter specification |
+| `0xC000`–`0xFFFF` | Manufacturer-specific device types (vendor-allocated, non-interoperable) |
+
+## Certification Status Markers
+
+The spec tracks certification status per device type across Matter revisions:
+
+| Marker | Meaning |
+|---|---|
+| `C` | Certifiable in that revision |
+| `P` | Provisional — defined but not yet fully certifiable |
+| _(blank)_ | Not defined in that revision |
+
+## Common Device Types
+
+### Lighting
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0100` | 256 | On/Off Light | Matter 1.0 |
+| `0x0101` | 257 | Dimmable Light | Matter 1.0 |
+| `0x010C` | 268 | Color Temperature Light | Matter 1.0 |
+| `0x010D` | 269 | Extended Color Light | Matter 1.0 |
+| `0x0103` | 259 | On/Off Light Switch | Matter 1.0 |
+| `0x0104` | 260 | Dimmer Switch | Matter 1.0 |
+| `0x0105` | 261 | Color Dimmer Switch | Matter 1.0 |
+| `0x010A` | 266 | On/Off Plug-in Unit | Matter 1.0 |
+| `0x010B` | 267 | Dimmable Plug-In Unit | Matter 1.0 |
+| `0x010F` | 271 | Mounted On/Off Control | Matter 1.4 |
+| `0x0110` | 272 | Mounted Dimmable Load Control | Matter 1.4 |
+
+### Sensors
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0015` | 21 | Contact Sensor | Matter 1.0 |
+| `0x0106` | 262 | Light Sensor | Matter 1.0 |
+| `0x0107` | 263 | Occupancy Sensor | Matter 1.0 |
+| `0x0302` | 770 | Temperature Sensor | Matter 1.0 |
+| `0x0305` | 773 | Pressure Sensor | Matter 1.0 |
+| `0x0306` | 774 | Flow Sensor | Matter 1.0 |
+| `0x0307` | 775 | Humidity Sensor | Matter 1.0 |
+| `0x002C` | 44 | Air Quality Sensor | Matter 1.2 |
+| `0x0041` | 65 | Water Freeze Detector | Matter 1.3 |
+| `0x0043` | 67 | Water Leak Detector | Matter 1.3 |
+| `0x0044` | 68 | Rain Sensor | Matter 1.3 |
+| `0x0076` | 118 | Smoke CO Alarm | Matter 1.2 |
+
+### Access Control and Security
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x000A` | 10 | Door Lock | Matter 1.0 |
+| `0x000B` | 11 | Door Lock Controller | Matter 1.0 |
+| `0x000F` | 15 | Generic Switch | Matter 1.0 |
+
+### HVAC and Environment
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0301` | 769 | Thermostat | Matter 1.0 |
+| `0x030A` | 778 | Thermostat Controller | Matter 1.4.2 |
+| `0x0072` | 114 | Room Air Conditioner | Matter 1.2 |
+| `0x002B` | 43 | Fan | Matter 1.0 |
+| `0x002D` | 45 | Air Purifier | Matter 1.2 |
+| `0x0309` | 777 | Heat Pump | Matter 1.4 |
+
+### Window Coverings
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0202` | 514 | Window Covering | Matter 1.0 |
+| `0x0203` | 515 | Window Covering Controller | Matter 1.0 |
+| `0x0230` | 560 | Closure | Matter 1.5 |
+| `0x0231` | 561 | Closure Panel | Matter 1.5 |
+| `0x023E` | 574 | Closure Controller | Matter 1.5 |
+
+### Pumps and Water Systems
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0303` | 771 | Pump | Matter 1.0 |
+| `0x0304` | 772 | Pump Controller | Matter 1.0 |
+| `0x0042` | 66 | Water Valve | Matter 1.3 |
+| `0x050F` | 1295 | Water Heater | Matter 1.4 |
+| `0x0040` | 64 | Irrigation System | Matter 1.5 |
+
+### Appliances
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0070` | 112 | Refrigerator | Matter 1.2 |
+| `0x0071` | 113 | Temperature Controlled Cabinet | Matter 1.2 |
+| `0x0073` | 115 | Laundry Washer | Matter 1.2 |
+| `0x007C` | 124 | Laundry Dryer | Matter 1.3 |
+| `0x0075` | 117 | Dishwasher | Matter 1.2 |
+| `0x0074` | 116 | Robotic Vacuum Cleaner | Matter 1.2 |
+| `0x0079` | 121 | Microwave Oven | Matter 1.3 |
+| `0x007B` | 123 | Oven | Matter 1.3 |
+| `0x0078` | 120 | Cooktop | Matter 1.3 |
+| `0x0077` | 119 | Cook Surface | Matter 1.3 |
+| `0x007A` | 122 | Extractor Hood | Matter 1.3 |
+
+### Energy and EV Charging
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x050C` | 1292 | Energy EVSE | Matter 1.3 |
+| `0x050D` | 1293 | Device Energy Management | Matter 1.3 |
+| `0x0510` | 1296 | Electrical Sensor | Matter 1.3 |
+| `0x0511` | 1297 | Electrical Utility Meter | Matter 1.5 |
+| `0x0011` | 17 | Solar Power | Matter 1.4 |
+| `0x0012` | 18 | OTA Requestor | Matter 1.0 |
+| `0x0018` | 24 | Battery Storage | Matter 1.4 |
+
+### Media and AV
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0023` | 35 | Casting Video Player | Matter 1.0 |
+| `0x0028` | 40 | Basic Video Player | Matter 1.0 |
+| `0x0022` | 34 | Speaker | Matter 1.0 |
+| `0x0024` | 36 | Content App | Matter 1.0 |
+| `0x0029` | 41 | Casting Video Client | Matter 1.0 |
+| `0x002A` | 42 | Video Remote Control | Matter 1.0 |
+
+### Camera and Video Security
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0142` | 322 | Camera | Matter 1.5 |
+| `0x0143` | 323 | Video Doorbell | Matter 1.5 |
+| `0x0144` | 324 | Floodlight Camera | Matter 1.5 |
+| `0x0145` | 325 | Snapshot Camera | Matter 1.5 |
+| `0x0141` | 321 | Audio Doorbell | Matter 1.5 |
+| `0x0148` | 328 | Doorbell | Matter 1.5 |
+| `0x0140` | 320 | Intercom | Matter 1.5 |
+| `0x0147` | 327 | Camera Controller | Matter 1.5 |
+| `0x0146` | 326 | Chime | Matter 1.5 |
+
+### Infrastructure
+
+| ID (Hex) | ID (Dec) | Name | Since |
+|---|---|---|---|
+| `0x0016` | 22 | Root Node | Matter 1.0 |
+| `0x000E` | 14 | Aggregator | Matter 1.0 |
+| `0x0013` | 19 | Bridged Node | Matter 1.0 |
+| `0x0014` | 20 | OTA Provider | Matter 1.0 |
+| `0x0019` | 25 | Secondary Network Interface | Matter 1.4 |
+| `0x0091` | 145 | Thread Border Router | Matter 1.4 |
+| `0x0090` | 144 | Network Infrastructure Manager | Matter 1.4 |
+
+## Full Device Type Table
+
+<Accordion title="Complete list of all spec-defined device types">
+| ID (Hex) | ID (Dec) | Name |
+|---|---|---|
+| `0x000A` | 10 | Door Lock |
+| `0x000B` | 11 | Door Lock Controller |
+| `0x000E` | 14 | Aggregator |
+| `0x000F` | 15 | Generic Switch |
+| `0x0011` | 17 | Power Source |
+| `0x0012` | 18 | OTA Requestor |
+| `0x0013` | 19 | Bridged Node |
+| `0x0014` | 20 | OTA Provider |
+| `0x0015` | 21 | Contact Sensor |
+| `0x0016` | 22 | Root Node |
+| `0x0017` | 23 | Solar Power |
+| `0x0018` | 24 | Battery Storage |
+| `0x0019` | 25 | Secondary Network Interface |
+| `0x0022` | 34 | Speaker |
+| `0x0023` | 35 | Casting Video Player |
+| `0x0024` | 36 | Content App |
+| `0x0027` | 39 | Mode Select |
+| `0x0028` | 40 | Basic Video Player |
+| `0x0029` | 41 | Casting Video Client |
+| `0x002A` | 42 | Video Remote Control |
+| `0x002B` | 43 | Fan |
+| `0x002C` | 44 | Air Quality Sensor |
+| `0x002D` | 45 | Air Purifier |
+| `0x0040` | 64 | Irrigation System |
+| `0x0041` | 65 | Water Freeze Detector |
+| `0x0042` | 66 | Water Valve |
+| `0x0043` | 67 | Water Leak Detector |
+| `0x0044` | 68 | Rain Sensor |
+| `0x0045` | 69 | Soil Sensor |
+| `0x0070` | 112 | Refrigerator |
+| `0x0071` | 113 | Temperature Controlled Cabinet |
+| `0x0072` | 114 | Room Air Conditioner |
+| `0x0073` | 115 | Laundry Washer |
+| `0x0074` | 116 | Robotic Vacuum Cleaner |
+| `0x0075` | 117 | Dishwasher |
+| `0x0076` | 118 | Smoke CO Alarm |
+| `0x0077` | 119 | Cook Surface |
+| `0x0078` | 120 | Cooktop |
+| `0x0079` | 121 | Microwave Oven |
+| `0x007A` | 122 | Extractor Hood |
+| `0x007B` | 123 | Oven |
+| `0x007C` | 124 | Laundry Dryer |
+| `0x0090` | 144 | Network Infrastructure Manager |
+| `0x0091` | 145 | Thread Border Router |
+| `0x0100` | 256 | On/Off Light |
+| `0x0101` | 257 | Dimmable Light |
+| `0x0103` | 259 | On/Off Light Switch |
+| `0x0104` | 260 | Dimmer Switch |
+| `0x0105` | 261 | Color Dimmer Switch |
+| `0x0106` | 262 | Light Sensor |
+| `0x0107` | 263 | Occupancy Sensor |
+| `0x010A` | 266 | On/Off Plug-in Unit |
+| `0x010B` | 267 | Dimmable Plug-In Unit |
+| `0x010C` | 268 | Color Temperature Light |
+| `0x010D` | 269 | Extended Color Light |
+| `0x010F` | 271 | Mounted On/Off Control |
+| `0x0110` | 272 | Mounted Dimmable Load Control |
+| `0x0130` | 304 | Joint Fabric Administrator |
+| `0x0140` | 320 | Intercom |
+| `0x0141` | 321 | Audio Doorbell |
+| `0x0142` | 322 | Camera |
+| `0x0143` | 323 | Video Doorbell |
+| `0x0144` | 324 | Floodlight Camera |
+| `0x0145` | 325 | Snapshot Camera |
+| `0x0146` | 326 | Chime |
+| `0x0147` | 327 | Camera Controller |
+| `0x0148` | 328 | Doorbell |
+| `0x0202` | 514 | Window Covering |
+| `0x0203` | 515 | Window Covering Controller |
+| `0x0230` | 560 | Closure |
+| `0x0231` | 561 | Closure Panel |
+| `0x023E` | 574 | Closure Controller |
+| `0x0301` | 769 | Thermostat |
+| `0x0302` | 770 | Temperature Sensor |
+| `0x0303` | 771 | Pump |
+| `0x0304` | 772 | Pump Controller |
+| `0x0305` | 773 | Pressure Sensor |
+| `0x0306` | 774 | Flow Sensor |
+| `0x0307` | 775 | Humidity Sensor |
+| `0x0309` | 777 | Heat Pump |
+| `0x030A` | 778 | Thermostat Controller |
+| `0x050C` | 1292 | Energy EVSE |
+| `0x050D` | 1293 | Device Energy Management |
+| `0x050F` | 1295 | Water Heater |
+| `0x0510` | 1296 | Electrical Sensor |
+| `0x0511` | 1297 | Electrical Utility Meter |
+</Accordion>

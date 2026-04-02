@@ -1,122 +1,117 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "Matter SDK",
+  "theme": "aspen",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#045cfc",
+    "light": "#040404",
+    "dark": "#2c61f4"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/b731e593-8332-46c8-80ee-fdc086de6142.svg",
+  "logo": {
+    "light": "https://media.brand.dev/1aa19bf0-a260-4179-bf90-e3e9be16ce21.png",
+    "dark": "https://media.brand.dev/1aa19bf0-a260-4179-bf90-e3e9be16ce21.png"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/project-chip/connectedhomeip"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/project-chip/connectedhomeip"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "getting-started/quickstart",
+              "getting-started/building",
+              "getting-started/sdk-architecture"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Core Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/data-model",
+              "concepts/interaction-model",
+              "concepts/commissioning",
+              "concepts/security"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Development Guides",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "guides/writing-clusters",
+              "guides/device-types",
+              "guides/access-control",
+              "guides/fabric-and-multicontroller",
+              "guides/ota-updates"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Testing",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "testing/overview",
+              "testing/python-testing",
+              "testing/yaml-tests",
+              "testing/unit-testing"
+            ]
+          },
+          {
+            "group": "Platform Support",
+            "pages": [
+              "platforms/linux",
+              "platforms/android",
+              "platforms/esp32",
+              "platforms/nrf-connect",
+              "platforms/silabs"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Tools & Controllers",
             "pages": [
-              "api-reference/introduction"
+              "reference/chip-tool",
+              "reference/matter-repl",
+              "reference/zap-tool"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Code Generation",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "reference/zap-intro",
+              "reference/code-generation"
+            ]
+          },
+          {
+            "group": "IDs & Codes",
+            "pages": [
+              "reference/error-codes",
+              "reference/cluster-ids",
+              "reference/device-type-ids"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "contributing/guidelines",
+              "contributing/pull-requests"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

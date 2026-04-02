@@ -1,0 +1,259 @@
+---
+title: ZAP tool
+description: Reference for the ZAP (Zigbee Advanced Platform) tool used in Matter SDK development to define device endpoint composition, configure clusters, and generate the ember layer C++ code.
+---
+
+ZAP (Zigbee Advanced Platform) is the GUI tool used to define the endpoint composition of a Matter device. It produces a `.zap` file that describes which endpoints a device has, the device types and cluster configurations on each endpoint, and the attributes, commands, and events each cluster supports. This `.zap` file drives code generation as part of the Matter build process.
+
+## The code generation pipeline
+
+```
+.zap file  →  ZAP compiler + cluster definitions  →  ember layer (C++)  →  firmware
+```
+
+The ZAP compiler reads the `.zap` file together with the cluster definition files from the Matter SDK and generates the ember layer — the C++ glue code that maps cluster data model operations to the application layer. This happens automatically during a normal `gn` build.
+
+`.matter` files are a human-readable text representation of the same information contained in a `.zap` file. They are generated from `.zap` files and are useful for code review and diffing.
+
+```
+.zap  →  (ZAP compiler)  →  .matter  +  generated C++ (ember layer)
+```
+
+<Note>
+  You edit the `.zap` file using the ZAP GUI tool, not directly. The `.matter` file is generated output — do not edit it by hand.
+</Note>
+
+## Opening a .zap file
+
+To open a `.zap` file in the ZAP GUI, run the following script from the root of the `connectedhomeip` repository:
+
+```bash
+./scripts/tools/zap/run_zaptool.sh <path_to_zap_file>
+```
+
+For example, to open the lighting app's ZAP configuration:
+
+```bash
+./scripts/tools/zap/run_zaptool.sh examples/lighting-app/lighting-common/lighting-app.zap
+```
+
+When prompted, select the **Matter** format. ZAP also supports Zigbee, so always confirm you are using the Matter format when opening or creating files.
+
+<Tip>
+  Each example application in the `examples/` directory contains a `.zap` file (usually in a `-common/` subdirectory). These are good starting points for new device types.
+</Tip>
+
+## ZAP GUI overview
+
+### Endpoint list (left panel)
+
+The left panel shows the endpoint configuration for the device. Each row represents an endpoint with its device type and revision.
+
+Every Matter device must have:
+- **Endpoint 0** — the root node endpoint, present on all devices, containing mandatory clusters such as Basic Information, Access Control, and General Commissioning.
+- **One or more application endpoints** (endpoint 1, 2, …) — containing the clusters specific to the device's function (e.g., On/Off for a light).
+
+### Editing an endpoint
+
+Click the pencil (edit) icon next to an endpoint to open the endpoint editor dialog. Here you can:
+
+- Set the **device type** (e.g., `MA-onofflight`, `MA-doorlock`, `MA-temperaturesensor`).
+- Set the **device type revision**.
+
+<Warning>
+  Do not edit the **Profile ID** or **Network** fields. Profile ID identifies the endpoint as a Matter endpoint; Network is a Zigbee-only property and does not apply to Matter devices.
+</Warning>
+
+### Configuring clusters on an endpoint
+
+Select an endpoint from the left panel to view its cluster list. Each cluster row has an **enable** dropdown — set it to `Server` to enable the cluster on that endpoint (Matter clusters are always server-side). Click the gear icon to open the cluster detail editor.
+
+## Cluster configuration
+
+### Attributes
+
+The attribute table lists every attribute defined in the Matter specification for that cluster. The columns are:
+
+| Column | Description |
+|---|---|
+| Enabled | Toggle to include this attribute on the device |
+| Attribute ID | Numeric ID from the Matter specification |
+| Attribute | Attribute name |
+| Required | `Yes` if the attribute is mandatory per the specification |
+| Client/Server | Always `Server` for Matter |
+| Mfg code | Only for manufacturer-specific attributes |
+| Storage option | `RAM` (ember allocates storage) or `External` (cluster manages its own storage) |
+| Type | Data type from the specification |
+| Default | Initial value used if the attribute is stored in ember RAM |
+
+<Warning>
+  The **Required** column only reflects static conformance from the specification. When features or other attributes are enabled, additional attributes may become mandatory — the ZAP UI does not automatically update **Required** to reflect these conditional dependencies. Use the conformance checker test (`src/python_testing/TC_DeviceConformance.py`) to validate full conformance.
+</Warning>
+
+**Storage option guidance:** Leave the storage option as-is unless you have a specific reason to override it. Clusters that use the ember layer directly use `RAM`. Clusters that implement their own storage use `External`. The correct values for each cluster are already set in the Matter SDK's ZAP configuration templates.
+
+### Commands
+
+The commands table lists all commands defined for the cluster. Check the box next to each command you want the device to support.
+
+<Note>
+  Response commands (if applicable) are required whenever the corresponding request command is enabled. ZAP does not automatically enforce this — verify command pairs manually.
+</Note>
+
+### Attribute reporting and events
+
+These sections are **not used** for Matter. They apply to Zigbee products only and can be ignored.
+
+## .zap file format
+
+`.zap` files are JSON documents that capture the full device composition. They contain:
+
+- **Endpoints** — list of endpoints, each with a device type ID and revision.
+- **Clusters** — per endpoint, list of enabled clusters with their server/client role.
+- **Attributes** — per cluster, list of enabled attributes with storage options and default values.
+- **Commands** — per cluster, list of enabled commands.
+
+Example structure (simplified):
+
+```json
+{
+  "featureLevel": 98,
+  "creator": "ZAP",
+  "endpointTypes": [
+    {
+      "name": "MA-rootdevice",
+      "deviceTypeRef": { "code": 22, "profileId": 259, "label": "MA-rootdevice" },
+      "clusters": [
+        {
+          "name": "Basic Information",
+          "code": 40,
+          "mfgCode": null,
+          "define": "BASIC_INFORMATION_CLUSTER",
+          "side": "server",
+          "enabled": 1,
+          "attributes": [
+            { "name": "VendorName", "code": 1, "side": "server", "included": 1, "storageOption": "RAM" }
+          ]
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    { "endpointTypeName": "MA-rootdevice", "endpointId": 0, "networkId": 0 }
+  ]
+}
+```
+
+## The .matter file
+
+After saving a `.zap` file, the corresponding `.matter` file is regenerated during the build. It is a human-readable summary of the device composition in a structured text format:
+
+```
+// Endpoint: 0, Cluster: Basic Information (server)
+cluster BasicInformation = 0x28 {
+  attribute access(read: administer) node_id nodeLabel = 0x5;
+  attribute access(read: administer) vendor_id vendorID = 0x2;
+  ...
+}
+```
+
+`.matter` files are useful for:
+- **Code review** — reviewers can read the cluster configuration without opening the ZAP GUI.
+- **Diffing** — changes to the `.zap` file produce readable diffs in the `.matter` file.
+- **Conformance checking** — the conformance test suite reads `.matter` files.
+
+<Note>
+  The `.matter` file is generated output. When you need to change the device composition, always edit the `.zap` file and let the build regenerate the `.matter` file. Editing `.matter` directly is not supported.
+</Note>
+
+## Generated C++ code (ember layer)
+
+The ZAP compiler generates C++ source files in the `zap-generated/` directory within the application's build output. Key generated files include:
+
+| File | Description |
+|---|---|
+| `zap-generated/CHIPClientCallbacks.h` | Client callback declarations |
+| `zap-generated/CHIPClusters.h` | Cluster client class declarations |
+| `zap-generated/endpoint_config.h` | Endpoint and attribute metadata tables |
+| `zap-generated/gen_config.h` | Build flags for enabled clusters and features |
+| `zap-generated/callback-stub.cpp` | Default (weak) callback implementations |
+
+The ember layer uses these generated files to:
+- Maintain attribute storage (RAM attributes).
+- Dispatch incoming commands to the application callbacks.
+- Report attribute values to Matter controllers.
+
+## Workflow: adding a cluster to a device
+
+<Steps>
+  <Step title="Open the .zap file">
+    ```bash
+    ./scripts/tools/zap/run_zaptool.sh examples/my-app/my-app.zap
+    ```
+  </Step>
+  <Step title="Select the target endpoint">
+    Click the endpoint in the left panel where you want to add the cluster (e.g., endpoint 1 for an application cluster).
+  </Step>
+  <Step title="Enable the cluster">
+    Find the cluster in the cluster list. Set the **enable** dropdown to `Server`.
+  </Step>
+  <Step title="Configure attributes and commands">
+    Click the gear icon to open the cluster editor. Enable the required attributes and commands. Leave storage options at their defaults unless the cluster implementation requires otherwise.
+  </Step>
+  <Step title="Save the .zap file">
+    Use **File → Save** in the ZAP GUI. This updates the `.zap` JSON file on disk.
+  </Step>
+  <Step title="Rebuild to regenerate code">
+    Run the build. The build system automatically runs `zap-cli` to regenerate the ember layer from the updated `.zap` file:
+
+    ```bash
+    ./scripts/examples/gn_build_example.sh examples/my-app MY_BUILD_PATH
+    ```
+
+    The `.matter` file and `zap-generated/` files are updated as part of the build.
+  </Step>
+  <Step title="Implement the cluster callbacks">
+    Add the application-side callback implementations in your C++ source files. The generated `callback-stub.cpp` provides weak default implementations that you override.
+  </Step>
+</Steps>
+
+## Conformance validation
+
+After changing cluster configuration, verify that the device meets Matter specification conformance requirements:
+
+```bash
+# Run the conformance checker against a commissioned device (node ID 1, endpoint 1)
+python3 src/python_testing/TC_DeviceConformance.py --nodeId 1 --endpoint 1
+```
+
+This test checks that all mandatory attributes and commands are present and that no unsupported optional features are enabled in combination with missing dependencies.
+
+## Locating .zap files in the SDK
+
+Every example application has at least one `.zap` file:
+
+```
+examples/
+├── lighting-app/
+│   └── lighting-common/
+│       └── lighting-app.zap
+├── lock-app/
+│   └── lock-common/
+│       └── lock-app.zap
+├── thermostat/
+│   └── thermostat-common/
+│       └── thermostat.zap
+├── all-clusters-app/
+│   └── all-clusters-common/
+│       └── all-clusters-app.zap
+```
+
+The `all-clusters-app.zap` is particularly useful as a reference because it enables nearly all clusters defined in the Matter specification.
+
+## Summary: .zap → .matter → generated code
+
+| Artifact | Format | Purpose | Edit directly? |
+|---|---|---|---|
+| `.zap` | JSON | Device composition definition | Yes — via ZAP GUI |
+| `.matter` | Text | Human-readable cluster summary | No — generated from `.zap` |
+| `zap-generated/*.h/.cpp` | C++ | Ember layer (attribute tables, callbacks) | No — generated during build |

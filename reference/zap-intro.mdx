@@ -1,0 +1,163 @@
+---
+title: "ZAP: Device Composition Tool"
+description: "An introduction to the ZAP tool — how it defines endpoint composition, the role of .zap files, and how they connect cluster XML definitions to generated C++ code in the Matter SDK."
+---
+
+## What is ZAP?
+
+ZAP (Zigbee Advanced Platform) is a GUI configuration tool used in the Matter SDK to define the **endpoint composition** of a device. When building a Matter device, you must declare which endpoints it exposes, which device types and clusters those endpoints implement, and which attributes and commands are enabled. ZAP is the tool that manages this configuration.
+
+The output of ZAP is a `.zap` file — a JSON document that records every cluster, attribute, command, and event enabled for the device. This file drives the code generation pipeline that produces the ember framework layer compiled into your firmware.
+
+<Info>
+`.zap` files are large JSON files and are not designed to be edited by hand. The ZAP GUI is the correct way to create and modify them. A human-readable equivalent (`.matter` IDL files) is generated alongside each `.zap` file.
+</Info>
+
+### The role of `.zap` files in the build system
+
+```
+Cluster XML definitions (src/app/zap-templates/zcl/)
+        │
+        ▼
+  ZAP tool (GUI editor)
+        │
+        ▼
+   *.zap file  ──────────────────► *.matter IDL file
+        │                                  │
+        ▼                                  ▼
+  ZAP compiler (zap-cli)         codegen.py / scripts/py_matter_idl
+        │                                  │
+        └──────────────┬───────────────────┘
+                       ▼
+            Generated C++ (zzz_generated/, ember layer)
+```
+
+The `.zap` file sits at the center of this pipeline. It references the ZCL cluster XML files that define what attributes and commands exist, and the ZAP compiler uses both to produce the ember layer — the C++ scaffolding that handles attribute storage, command dispatch, and callback registration.
+
+## Launching the ZAP GUI
+
+The SDK ships a helper script that sets the correct `--zcl` and `--gen` arguments automatically:
+
+```bash
+./scripts/tools/zap/run_zaptool.sh examples/lighting-app/lighting-common/lighting-app.zap
+```
+
+When the tool launches, select the **Matter** format. You can also pass a custom ZAP binary path:
+
+```bash
+# If zap is not on $PATH, set ZAP_INSTALL_PATH
+ZAP_INSTALL_PATH=/path/to/zap ./scripts/tools/zap/run_zaptool.sh examples/lighting-app/lighting-common/lighting-app.zap
+```
+
+<Tip>
+ZAP is installed automatically as part of the Matter SDK bootstrap via CIPD (see `scripts/setup/zap.json`). After bootstrapping, `zap-cli` is available on `$PATH` inside the build environment.
+</Tip>
+
+## Environment Variables
+
+When Matter scripts need to invoke `zap-cli` or the `zap` UI, they resolve the tool location using these environment variables (checked in order):
+
+| Variable | Meaning |
+|---|---|
+| `$ZAP_DEVELOPMENT_PATH` | Running ZAP from source. Run `npm ci` to bootstrap ZAP first. |
+| `$ZAP_INSTALL_PATH` | Path to an unpacked ZAP release directory. |
+| _(none)_ | Falls back to `zap` / `zap-cli` on `$PATH`. |
+
+## Navigating the ZAP GUI
+
+### Endpoint list
+
+The left panel shows the endpoint configuration for your device. Each endpoint corresponds to a logical device instance (e.g., a light, a switch, a bridge). Endpoint 0 is always the root node endpoint.
+
+Click the pencil (edit) icon on an endpoint to open its configuration dialog. You can set the device types and revision numbers. Do **not** change the Profile ID or Network fields — the Profile ID identifies the endpoint as a Matter endpoint, and Network is a Zigbee-only property.
+
+### Cluster setup
+
+Select an endpoint to see its cluster list. Enable a cluster by setting its dropdown to **Server** and click the gear icon to configure it.
+
+#### Attributes
+
+Each cluster lists its available attributes with these columns:
+
+| Column | Description |
+|---|---|
+| **Enabled** | Toggle on to include this attribute on the device. |
+| **Attribute ID** | The numeric ID from the Matter specification. |
+| **Attribute** | The attribute name from the spec. |
+| **Required** | `Yes` for mandatory attributes. Note: conditional conformance is not reflected here — use the conformance checker test (`TC_DeviceConformance.py`) to validate. |
+| **Client/Server** | Always `Server` for Matter attributes. |
+| **Mfg code** | Only set for manufacturer-specific attributes. |
+| **Storage option** | `RAM` (ember stores value) or `External` (cluster manages its own storage). Leave as-is unless you have a specific reason to override. |
+| **Type** | Data type from the spec. |
+| **Default** | Starting value for RAM-storage attributes. |
+
+<Warning>
+The **Required** column does not capture conditional mandatory attributes (i.e., attributes that become mandatory when a feature or other attribute is enabled). Always run the conformance checker to validate spec compliance.
+</Warning>
+
+#### Commands
+
+Check the commands you want to support. If you enable a Request command, you must also enable its corresponding Response command.
+
+#### Attribute Reporting and Events
+
+These sections do not apply to Matter and are unused. They are legacy Zigbee fields carried over in the ZAP data model.
+
+## ZCL JSON Settings Files
+
+Beyond the `.zap` file, code generation also relies on a `.json` settings file that maps cluster XML definitions, SDK access methods, and data types. There are two such files in the SDK:
+
+| File | Use |
+|---|---|
+| `src/app/zap-templates/zcl/zcl.json` | Default for all standard apps |
+| `src/app/zap-templates/zcl/zcl-with-test-extensions.json` | Used by `all-clusters-app` to demonstrate cluster extensions |
+
+The `run_zaptool.sh` script selects `zcl.json` by default. The generate script uses:
+
+```bash
+--gen src/app/zap-templates/app-templates.json --zcl $ZCL_JSON_FILE $ZAP_FILE_TO_EDIT
+```
+
+## The `zap_cluster_list.json` Mapping
+
+The file `src/app/zap-templates/zcl/zap_cluster_list.json` provides a mapping between ZAP cluster names and the corresponding C++ source files in the SDK. This mapping is used during the build to determine which implementation files need to be compiled for a given endpoint configuration.
+
+## Regenerating Code After Editing a `.zap` File
+
+After making changes in the ZAP GUI, regenerate the `.matter` IDL file before rebuilding:
+
+<Steps>
+  <Step title="Edit the .zap file">
+    Open the file in the ZAP GUI and make your changes:
+    ```bash
+    ./scripts/tools/zap/run_zaptool.sh examples/lighting-app/lighting-common/lighting-app.zap
+    ```
+  </Step>
+  <Step title="Regenerate the .matter file">
+    Run the generate script to produce the updated `.matter` IDL alongside the `.zap` file:
+    ```bash
+    ./scripts/tools/zap/generate.py examples/lighting-app/lighting-common/lighting-app.zap
+    ```
+  </Step>
+  <Step title="Rebuild the application">
+    The updated `.matter` file is picked up automatically by the build system. Rebuild as usual.
+  </Step>
+  <Step title="Run conformance tests (recommended)">
+    Verify that your endpoint composition is spec-compliant:
+    ```bash
+    # Run the device conformance test against your device
+    python src/python_testing/TC_DeviceConformance.py
+    ```
+  </Step>
+</Steps>
+
+## The `.matter` IDL Format
+
+`.zap` files are large opaque JSON blobs with Zigbee legacy fields. The `.matter` IDL format is the human-readable counterpart, designed specifically for Matter:
+
+- Looks like a structured IDL (similar to protobuf or Android AIDL)
+- Contains only Matter-specific data, omitting Zigbee compatibility fields
+- Suitable for code review and auditing
+- Machine-parseable by `scripts/py_matter_idl` and `scripts/codegen.py`
+
+Both files always live side by side. When you change a `.zap` file, the corresponding `.matter` file must be regenerated and committed together.

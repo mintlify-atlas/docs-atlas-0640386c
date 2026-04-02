@@ -1,0 +1,287 @@
+---
+title: "Fabric and multi-controller"
+description: "What a Matter fabric is, how multi-fabric operation works, fabric-scoped data, and how to synchronize devices across fabrics using fabric-sync and the Joint Fabric feature."
+---
+
+Matter was designed from the ground up to support simultaneous operation across multiple smart-home ecosystems. A single physical device can be commissioned onto several **fabrics** at the same time, with each fabric providing independent credentials, ACLs, and subscriptions. This page explains the fabric model, multi-fabric commissioning, fabric-scoped data, and the higher-level **Fabric Synchronization** and **Joint Fabric** features that bridge ecosystems.
+
+---
+
+## What is a fabric?
+
+A **fabric** is a trust domain defined by:
+
+- A **shared root CA certificate** (the fabric's PKI anchor)
+- A **Fabric ID** (a 64-bit value embedded in operational certificates)
+- A **Vendor ID** assigned to the commissioner who manages the fabric
+
+Every operational node certificate (NOC) issued on the fabric contains the fabric's root CA, the fabric ID, the node's unique Node ID, and optional Case Authenticated Tags (CATs).
+
+Two devices on the same fabric can authenticate each other using CASE (Certificate Authenticated Session Establishment). Devices on different fabrics cannot directly authenticate — they are isolated from each other's data and control plane unless a bridging mechanism (such as fabric synchronization) is used.
+
+---
+
+## Multi-fabric commissioning
+
+A Matter device can be commissioned onto up to **16 fabrics** simultaneously (the exact limit is implementation-defined). Each commissioning produces an independent set of credentials stored on the device, indexed by a **fabric index** (a small integer local to the device).
+
+Commissioning a second controller or ecosystem onto a device requires:
+
+1. An existing **administrator** on any already-commissioned fabric opening a commissioning window on the device.
+2. The second commissioner completing PASE + CASE commissioning using that window.
+
+### Opening an enhanced commissioning window
+
+From `chip-tool` (acting as the first fabric's administrator):
+
+```bash
+# Open an enhanced commissioning window for 900 seconds
+./out/chiptool/chip-tool administratorcommissioning \
+  open-enhanced-commissioning-window \
+  900 <iteration-count> <salt> <verifier> \
+  <NODE_ID> 0
+```
+
+### Commissioning the second controller
+
+From the second commissioner (using the window credentials):
+
+```bash
+./out/chiptool/chip-tool pairing onnetwork \
+  <NEW_NODE_ID> <PASSCODE>
+```
+
+After successful commissioning, the device stores two independent fabric entries. Each fabric's administrator can read and write its own fabric-scoped ACL independently.
+
+---
+
+## Fabric-scoped data
+
+Many Matter data structures are **fabric-scoped**: a separate copy is maintained per fabric on the device. Common examples include:
+
+| Attribute / structure | Cluster |
+|---|---|
+| `ACL` | Access Control (0x001F) |
+| `NOCs` | Operational Credentials (0x003E) |
+| `Fabrics` | Operational Credentials (0x003E) |
+| Binding table | Binding (0x001E) |
+
+Reading a fabric-scoped attribute returns only the entries belonging to the fabric of the requesting node. A `FabricIndex` field is included in each entry when the data is read, indicating which fabric it belongs to on the device side.
+
+---
+
+## Fabric Synchronization
+
+**Fabric Synchronization** lets two separate Matter ecosystems share visibility of each other's devices without manually commissioning every device onto both fabrics. It uses two example applications:
+
+- **fabric-admin** — implements the Fabric Administrator role and communicates with the fabric-bridge via RPC.
+- **fabric-bridge-app** — implements the Aggregator device type with the Fabric Synchronization condition met, exposing bridged devices as dynamic endpoints.
+
+Both applications run on the same physical machine and communicate with each other using RPC.
+
+### Concepts
+
+Synchronization can be initiated from either ecosystem. The ecosystem that **shares** its devices takes the **Commissioner** role; the ecosystem that **receives** the shared devices takes the **Commissionee** role.
+
+```
+Ecosystem 1                         Ecosystem 2
+┌──────────────────────┐            ┌──────────────────────┐
+│  fabric-admin        │◄──RPC─────►│  fabric-admin        │
+│  fabric-bridge-app   │            │  fabric-bridge-app   │
+│    (Aggregator)      │            │    (Aggregator)       │
+└──────────────────────┘            └──────────────────────┘
+         │                                    │
+         └── Device A (commissioned locally) ─┘
+```
+
+### Bootstrap (Linux)
+
+Start the fabric synchronization script on each ecosystem:
+
+```bash
+# On Ecosystem 1
+./examples/fabric-admin/scripts/run_fabric_sync.sh
+
+# On Ecosystem 2 (separate machine or separate terminal)
+./examples/fabric-admin/scripts/run_fabric_sync.sh
+```
+
+### Setting up the fabric sync link
+
+From the **Ecosystem 1** fabric-admin console:
+
+```bash
+# Pair Ecosystem 1's local bridge with node ID 1
+fabricsync add-local-bridge 1
+
+# Pair Ecosystem 2's bridge into Ecosystem 1 (initiates reverse commissioning)
+fabricsync add-bridge 2 <setup-pin-code> <e2-fabric-bridge-ip> <e2-fabric-bridge-port>
+```
+
+After a few seconds you should see:
+
+```
+>>> A new device is added on Endpoint 2.
+```
+
+This message confirms that Ecosystem 1's local bridge has been paired into Ecosystem 2 on Endpoint 2.
+
+### Pairing a light to Ecosystem 2
+
+Because fabric-bridge-app is itself a Matter server, running a second Matter server on the same machine requires separate ports and KVS paths:
+
+```bash
+./out/linux-x64-light-clang/chip-lighting-app \
+  --discriminator 3843 \
+  --passcode 20202023 \
+  --secured-device-port 5543 \
+  --unsecured-commissioner-port 5553 \
+  --KVS /tmp/chip_kvs_lighting_app
+```
+
+Commission the light on Ecosystem 2 via fabric-admin:
+
+```bash
+pairing already-discovered 3 20202021 <ip> 5543
+```
+
+Expected output on Ecosystem 2:
+
+```
+>>> New device with Node ID: 0x3 has been successfully added.
+```
+
+And on Ecosystem 1 (because the bridge reflected the new device):
+
+```
+>>> A new device is added on Endpoint 3.
+```
+
+### Synchronizing the device to Ecosystem 1
+
+After the light is paired in Ecosystem 2, synchronize it to Ecosystem 1 using the dynamic endpoint ID assigned by Ecosystem 2:
+
+```bash
+fabricsync sync-device <endpointid>
+```
+
+You can now toggle the light from either ecosystem:
+
+<Tabs>
+  <Tab title="From Ecosystem 1">
+    ```bash
+    onoff on <node-id> 1
+    onoff off <node-id> 1
+    ```
+  </Tab>
+  <Tab title="From Ecosystem 2">
+    ```bash
+    onoff on <node-id> 1
+    onoff off <node-id> 1
+    ```
+  </Tab>
+</Tabs>
+
+### Removing a synchronized device
+
+```bash
+pairing unpair <node-id>
+```
+
+---
+
+## Joint Fabric (JCM)
+
+The **Joint Fabric** feature extends multi-fabric operation with a formal specification for two ecosystems to jointly administer a shared set of devices. It introduces two additional example applications:
+
+- **jf-control-app** — acts as commissioner, control plane, and PKI provider.
+- **jf-admin-app** — holds an instance of the JF Administrator Cluster and JF Datastore Cluster; finalizes commissioning after `jf-control-app` completes NOC issuance.
+
+### NOC structure in Joint Fabric
+
+When `jf-admin-app` is commissioned using the `--anchor true` flag, its NOC contains two Case Authenticated Tags:
+
+- **Anchor CAT** — identifies the device as the joint fabric anchor.
+- **Administrator CAT** — grants administrative rights to all nodes whose NOC contains this tag.
+
+```bash
+# Check the Subject field of the NOC for the two CATs
+chip-cert convert-cert --x509-pem noc_bytes - \
+  | openssl x509 -inform pem -noout -text
+# Expected Subject field contains:
+#   1.3.6.1.4.1.37244.1.6 = FFFF0001   (Anchor CAT)
+#   1.3.6.1.4.1.37244.1.6 = FFFE0001   (Administrator CAT)
+```
+
+### Bootstrap (Linux)
+
+<Steps>
+  <Step title="Clean up temporary files">
+    ```bash
+    rm -rf /tmp/chip_*
+    ```
+  </Step>
+  <Step title="Start Ecosystem A">
+    ```bash
+    # Start jf-admin-app for Ecosystem A
+    cd ~/connectedhomeip/examples/jf-admin-app/linux/out/debug
+    rm -rf jfa_a_kvs && touch jfa_a_kvs
+    ./jfa-app --capabilities 0x4 --passcode 11022033 --discriminator 3840 \
+      --secured-device-port 5533 --rpc-server-port 33033 --KVS jfa_a_kvs
+
+    # Start jf-control-app for Ecosystem A (separate terminal)
+    cd ~/connectedhomeip/examples/jf-control-app/out/debug
+    rm -rf jfc_a_storage_directory && mkdir jfc_a_storage_directory
+    ./jfc-app --rpc-server-port 33033 \
+      --storage-directory jfc_a_storage_directory \
+      --commissioner-vendor-id 0xFFF1
+    ```
+  </Step>
+  <Step title="Commission jf-admin-app as the anchor">
+    ```bash
+    # In jf-control-app console
+    pairing onnetwork-long 1 11022033 3840 --anchor true
+    # Look for: [JF] Anchor Administrator commissioned with success
+    ```
+  </Step>
+  <Step title="Start Ecosystem B (analogous steps)">
+    ```bash
+    # jf-admin-app for Ecosystem B
+    ./jfa-app --capabilities 0x4 --passcode 11022055 --discriminator 3841 \
+      --secured-device-port 5555 --rpc-server-port 33055 --KVS jfa_b_kvs
+
+    # jf-control-app for Ecosystem B
+    ./jfc-app --rpc-server-port 33055 \
+      --storage-directory jfc_b_storage_directory \
+      --commissioner-vendor-id 0xFFF2
+
+    # Commission
+    pairing onnetwork-long 11 11022055 3841 --anchor true
+    ```
+  </Step>
+</Steps>
+
+### Joint Commissioning Method (JCM)
+
+JCM allows Ecosystem A to commission a device that was originally in Ecosystem B's fabric, creating a jointly administered device.
+
+```bash
+# From Ecosystem B jf-control-app:
+# Open a Joint Commissioning Window on jf-admin-app (node 11, endpoint 1)
+pairing open-joint-commissioning-window 11 1 400 1000 1261
+# Note the manual pairing code from the log
+
+# From Ecosystem A jf-control-app:
+pairing code 10 <manual-pairing-code> --jcm true
+```
+
+After JCM completes, the commissioned device has an ACL entry whose `Subjects` field contains the Administrator CAT of `jf-admin-app` (`FFFFFFFDFFFF0001`), granting joint administrative access across both ecosystems.
+
+<CardGroup cols={2}>
+  <Card title="Access control" href="/guides/access-control">
+    Manage ACL entries and privilege levels on a per-fabric basis.
+  </Card>
+  <Card title="OTA updates" href="/guides/ota-updates">
+    Perform over-the-air firmware updates in a multi-controller environment.
+  </Card>
+</CardGroup>

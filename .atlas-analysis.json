@@ -1,0 +1,128 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Matter SDK (connectedhomeip)",
+  "projectDescription": "The open-source reference implementation of the Matter standard, providing a cross-platform C++/Python SDK for building interoperable, secure smart home devices.",
+  "theme": "aspen",
+  "primaryColor": "#045cfc",
+  "lightColor": "#040404",
+  "darkColor": "#2c61f4",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "getting-started/quickstart",
+              "getting-started/building",
+              "getting-started/sdk-architecture"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/data-model",
+              "concepts/interaction-model",
+              "concepts/commissioning",
+              "concepts/security"
+            ]
+          },
+          {
+            "group": "Development Guides",
+            "pages": [
+              "guides/writing-clusters",
+              "guides/device-types",
+              "guides/access-control",
+              "guides/fabric-and-multicontroller",
+              "guides/ota-updates"
+            ]
+          },
+          {
+            "group": "Testing",
+            "pages": [
+              "testing/overview",
+              "testing/python-testing",
+              "testing/yaml-tests",
+              "testing/unit-testing"
+            ]
+          },
+          {
+            "group": "Platform Support",
+            "pages": [
+              "platforms/linux",
+              "platforms/android",
+              "platforms/esp32",
+              "platforms/nrf-connect",
+              "platforms/silabs"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Tools & Controllers",
+            "pages": [
+              "reference/chip-tool",
+              "reference/matter-repl",
+              "reference/zap-tool"
+            ]
+          },
+          {
+            "group": "Code Generation",
+            "pages": [
+              "reference/zap-intro",
+              "reference/code-generation"
+            ]
+          },
+          {
+            "group": "IDs & Codes",
+            "pages": [
+              "reference/error-codes",
+              "reference/cluster-ids",
+              "reference/device-type-ids"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "contributing/guidelines",
+              "contributing/pull-requests"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Cross-platform Matter protocol stack (C++, Python, Java/Kotlin, Objective-C)",
+    "Support for 60+ device types (lighting, thermostat, locks, sensors, etc.)",
+    "Secure commissioning over BLE, Wi-Fi, and Thread",
+    "ZAP-based cluster code generation from XML data model definitions",
+    "Multi-fabric support for interoperability across ecosystems (Apple, Google, Amazon, etc.)",
+    "Comprehensive testing framework: Python, YAML, and unit tests",
+    "Support for 15+ hardware platforms (ESP32, nRF, EFR32, NXP, TI, STM32, etc.)",
+    "Access control and secure message framing built into the stack",
+    "OTA (Over-the-Air) firmware update support",
+    "Interactive chip-tool controller for device commissioning and testing"
+  ],
+  "publicApiSurface": [
+    "CHIPDeviceController (src/controller/CHIPDeviceController.h)",
+    "CommissioningDelegate (src/controller/CommissioningDelegate.h)",
+    "AutoCommissioner (src/controller/AutoCommissioner.h)",
+    "chip::app::Clusters (src/app/clusters/)",
+    "chip::Platform (src/platform/)",
+    "chip::Messaging (src/messaging/)",
+    "chip::Transport (src/transport/)",
+    "chip::Crypto (src/crypto/)",
+    "Python controller (src/controller/python/)",
+    "chip-tool CLI (examples/chip-tool/)",
+    "matter-repl (src/controller/python/matter-repl.py)",
+    "build_examples.py (scripts/build/build_examples.py)",
+    "ZAP tool (scripts/tools/zap/run_zaptool.sh)",
+    "zap_regen_all.py (scripts/tools/zap_regen_all.py)"
+  ]
+}

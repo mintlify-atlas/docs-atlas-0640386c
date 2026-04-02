@@ -1,0 +1,98 @@
+---
+title: "Matter SDK"
+description: "The open-source reference implementation of the Matter standard — build secure, interoperable smart home devices across any platform."
+---
+
+The Matter SDK (`connectedhomeip`) is the official open-source implementation of the [Matter standard](https://csa-iot.org/developer-resource/specifications-download-request/), developed by the Connectivity Standards Alliance. It provides everything you need to build Matter-certified smart home devices and controllers — from embedded firmware on resource-constrained microcontrollers to mobile app integrations on Android and iOS.
+
+Matter unifies the smart home across ecosystems (Apple HomeKit, Google Home, Amazon Alexa, and more) using a royalty-free, IP-based protocol built on Thread and Wi-Fi.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/getting-started/quickstart">
+    Build and run your first Matter device example in minutes
+  </Card>
+  <Card title="Build System" icon="hammer" href="/getting-started/building">
+    Set up the GN/Ninja build system and compile for your target platform
+  </Card>
+  <Card title="SDK Architecture" icon="sitemap" href="/getting-started/sdk-architecture">
+    Understand the layered stack: platform, core, ember, and clusters
+  </Card>
+  <Card title="Core Concepts" icon="book" href="/concepts/data-model">
+    Learn the Matter data model, interaction model, and commissioning flow
+  </Card>
+</CardGroup>
+
+## What you can build
+
+<CardGroup cols={3}>
+  <Card title="Smart Devices" icon="lightbulb">
+    Lighting, thermostats, locks, sensors, appliances, and 60+ device types
+  </Card>
+  <Card title="Controllers" icon="gamepad">
+    Commission and control devices with chip-tool, matter-repl, or your own app
+  </Card>
+  <Card title="Bridges" icon="bridge">
+    Expose non-Matter devices into the Matter ecosystem via fabric bridging
+  </Card>
+</CardGroup>
+
+## Platform support
+
+The SDK runs on a wide range of hardware platforms:
+
+<CardGroup cols={2}>
+  <Card title="Linux / macOS" icon="linux" href="/platforms/linux">
+    Develop and test on your host system before deploying to hardware
+  </Card>
+  <Card title="Android" icon="android" href="/platforms/android">
+    Build Matter controller and device apps for Android using the Java/Kotlin SDK
+  </Card>
+  <Card title="ESP32" icon="microchip" href="/platforms/esp32">
+    Build for Espressif ESP32 with Wi-Fi and Thread support
+  </Card>
+  <Card title="nRF Connect SDK" icon="cpu" href="/platforms/nrf-connect">
+    Build for Nordic Semiconductor nRF52/nRF53 with Thread support
+  </Card>
+</CardGroup>
+
+## Getting started
+
+<Steps>
+  <Step title="Clone the repository">
+    Check out the Matter SDK with all submodules for your target platform.
+
+    ```bash
+    git clone --recurse-submodules https://github.com/project-chip/connectedhomeip.git
+    cd connectedhomeip
+    ```
+  </Step>
+  <Step title="Bootstrap the environment">
+    Install all required tools and set up the build environment.
+
+    ```bash
+    source scripts/bootstrap.sh
+    ```
+  </Step>
+  <Step title="Build a sample app">
+    Compile the lighting app example for your host platform.
+
+    ```bash
+    ./scripts/build/build_examples.py --target linux-x64-light-no-ble build
+    ```
+  </Step>
+  <Step title="Commission and control">
+    Use chip-tool to commission the device and send commands.
+
+    ```bash
+    # Commission with the default QR code
+    ./out/linux-x64-chip-tool/chip-tool pairing code 0x12344321 MT:-24J0AFN00KA0648G00
+
+    # Turn the light on
+    ./out/linux-x64-chip-tool/chip-tool onoff on 0x12344321 1
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Already set up? Run `. scripts/activate.sh` in new terminals to quickly restore the build environment without re-running bootstrap.
+</Tip>

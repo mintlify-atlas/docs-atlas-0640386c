@@ -1,0 +1,433 @@
+---
+title: matter-repl
+description: Reference for the Matter Python REPL, an IPython-based interactive controller for commissioning and interacting with Matter devices using the Python CHIP Controller API.
+---
+
+The Matter Python REPL (`matter-repl`) is a native IPython shell loaded with a Python-wrapped version of the C++ Matter stack. It lets you act as a Matter controller to commission and interact with Matter-compliant devices from a Python prompt, making it ideal for rapid prototyping, exploratory testing, and automation scripting.
+
+Source files are in `src/controller/python` of the `connectedhomeip` repository. The tool uses the generic CHIP Device Controller library from `src/controller`.
+
+## How it differs from chip-tool
+
+| Feature | chip-tool | matter-repl |
+|---|---|---|
+| Interface | CLI (single-command or interactive shell) | IPython REPL with full Python API |
+| Scripting | Shell scripts | Python scripts and Jupyter notebooks |
+| Tab completion | No | Yes — clusters, attributes, commands |
+| Introspection | Limited | Full Python object inspection |
+| Automation | Via `--trace_file` | Python scripts, `mobile-device-test.py` |
+| Fabric management | `--commissioner-name` flag | `CertificateAuthorityManager`, `FabricAdmin` objects |
+
+## Building and installing
+
+<Steps>
+  <Step title="Install system dependencies">
+    On Ubuntu/Debian:
+
+    ```bash
+    sudo apt-get update && sudo apt-get upgrade
+    sudo apt-get install git gcc g++ python pkg-config libssl-dev libdbus-1-dev \
+        libglib2.0-dev libavahi-client-dev ninja-build python3-venv python3-dev \
+        python3-pip unzip libgirepository1.0-dev libcairo2-dev bluez
+    ```
+
+    On Raspberry Pi, also install:
+
+    ```bash
+    sudo apt-get install pi-bluetooth
+    sudo reboot
+    ```
+  </Step>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/project-chip/connectedhomeip.git
+    cd connectedhomeip
+    git submodule update --init
+    ```
+  </Step>
+  <Step title="Build the Python environment">
+    ```bash
+    scripts/build_python.sh -m platform -i out/python_env
+    ```
+
+    This builds the Python CHIP Controller and matter-repl as Python wheels and installs them into a dedicated virtual environment at `out/python_env`.
+
+    Run `scripts/build_python.sh --help` to see all available build options.
+
+    <Note>
+      Build the Python CHIP controller and the Matter device firmware from the same revision of the repository to ensure compatibility.
+    </Note>
+  </Step>
+  <Step title="Activate the virtual environment">
+    ```bash
+    source out/python_env/bin/activate
+    ```
+  </Step>
+</Steps>
+
+### Building on arm64 (Raspberry Pi)
+
+ZAP packages are not available for `arm64` via CIPD. You have two options:
+
+<Tabs>
+  <Tab title="Build ZAP from source">
+    Follow the [ZAP installation guide](https://github.com/project-chip/connectedhomeip/blob/master/docs/code_generation.md#Installing-zap-and-environment-variables), then proceed with the standard build script.
+  </Tab>
+  <Tab title="Use pre-generated code">
+    Pass `-z` pointing to a directory of pre-generated code:
+
+    ```bash
+    scripts/build_python.sh -m platform -i out/python_env -z "/some/pregen/dir"
+    ```
+  </Tab>
+</Tabs>
+
+## Starting matter-repl
+
+<Steps>
+  <Step title="Activate the virtual environment">
+    ```bash
+    source out/python_env/bin/activate
+    ```
+  </Step>
+  <Step title="Launch the REPL">
+    ```bash
+    sudo out/python_env/bin/matter-repl
+    ```
+
+    Or simply `matter-repl` if the virtualenv is active and you have the required permissions.
+
+    For verbose debug output:
+
+    ```bash
+    matter-repl --debug
+    ```
+
+    To specify a custom storage path (default is `/tmp/repl-storage.json`):
+
+    ```bash
+    matter-repl --storage-path /path/to/storage.json
+    ```
+  </Step>
+</Steps>
+
+On startup the REPL initializes and prints the available pre-configured objects:
+
+```
+Welcome to the Matter Python REPL!
+
+The following objects have been created:
+    certificateAuthorityManager  Manages a list of CertificateAuthority instances
+    caList                       The list of CertificateAuthority instances
+    caList[n].adminList[m]       A specific FabricAdmin object
+    devCtrl                      Default Matter Device Controller
+```
+
+Type `matterhelp()` for built-in documentation, or pass any object to `matterhelp()` to inspect it.
+
+## Using the REPL Playground (Jupyter)
+
+The REPL can also be accessed from a Jupyter Lab environment for a browser-based experience with guide notebooks.
+
+<Steps>
+  <Step title="Install Jupyter Lab">
+    Install outside the virtualenv:
+
+    ```bash
+    pip3 install jupyterlab ipykernel
+    pip3 install jupyterlab-lsp python-lsp-server
+    ```
+  </Step>
+  <Step title="Register the kernel">
+    Activate the virtualenv, then register it as a Jupyter kernel:
+
+    ```bash
+    source out/python_env/bin/activate
+    python -m ipykernel install --name matter-repl
+    ```
+  </Step>
+  <Step title="Launch Jupyter Lab">
+    From the SDK root (outside the virtualenv):
+
+    ```bash
+    jupyter-lab
+    ```
+
+    Launch the `matter-env` kernel from the "Console" tab to get the IPython REPL, or open one of the included guide notebooks.
+  </Step>
+</Steps>
+
+## Commissioning a device
+
+The `devCtrl` object is a pre-initialized `ChipDeviceController` instance bound to the default fabric.
+
+<Steps>
+  <Step title="Discover commissionable devices">
+    ```python
+    await devCtrl.DiscoverCommissionableNodes()
+    ```
+  </Step>
+  <Step title="Set network credentials">
+    Provide credentials for the target network before commissioning over BLE.
+
+    **Thread:**
+
+    ```python
+    thread_dataset = bytes.fromhex(
+        "0e080000000000010000000300001335060004001fffe002084fe76e9a8b5edaf50708"
+        "fde46f999f0698e20510d47f5027a414ffeebaefa92285cc84fa030f4f70656e5468"
+        "726561642d653439630102e49c0410b92f8c7fbb4f9f3e08492ee3915fbd2f0c0402a0fff8"
+    )
+    devCtrl.SetThreadOperationalDataset(thread_dataset)
+    ```
+
+    **Wi-Fi:**
+
+    ```python
+    devCtrl.SetWiFiCredentials("TESTSSID", "P455W4RD")
+    ```
+  </Step>
+  <Step title="Commission over Bluetooth LE">
+    Using the discriminator and setup PIN code from the device's boot log:
+
+    ```python
+    # Commission with discriminator=3840, PIN=20202021, assign nodeId=1234
+    await devCtrl.ConnectBLE(3840, 20202021, 1234)
+    ```
+
+    Or use a QR code payload (printed on the device console as `SetupQRCode`):
+
+    ```python
+    await devCtrl.CommissionWithCode("MT:-24J0AFN00KA0648G00", 1234)
+    ```
+
+    After commissioning completes, the controller closes the BLE connection and switches to IPv6 for all subsequent communication.
+  </Step>
+</Steps>
+
+## Sending commands
+
+Use `devCtrl.SendCommand()` to invoke cluster commands:
+
+```python
+await devCtrl.SendCommand(nodeid, endpoint, Clusters.<Cluster>.Commands.<Command>(<args>))
+```
+
+**OnOff cluster:**
+
+```python
+# Toggle
+await devCtrl.SendCommand(1234, 1, Clusters.OnOff.Commands.Toggle())
+
+# Turn on
+await devCtrl.SendCommand(1234, 1, Clusters.OnOff.Commands.On())
+
+# Turn off
+await devCtrl.SendCommand(1234, 1, Clusters.OnOff.Commands.Off())
+```
+
+**LevelControl cluster:**
+
+```python
+# Move to level 50, no transition, no option masks
+commandToSend = Clusters.LevelControl.Commands.MoveToLevel(
+    level=50, transitionTime=None, optionsMask=0, optionsOverride=0
+)
+await devCtrl.SendCommand(1234, 1, commandToSend)
+
+# Move continuously with on/off side-effect
+commandToSend = Clusters.LevelControl.Commands.MoveWithOnOff(
+    moveMode=1, rate=2, optionsMask=0, optionsOverride=0
+)
+await devCtrl.SendCommand(1234, 1, commandToSend)
+```
+
+<Tip>
+  To explore a command's arguments, instantiate it without parameters in the REPL. The output shows all fields and their defaults:
+
+  ```python
+  Clusters.LevelControl.Commands.MoveWithOnOff()
+  # MoveWithOnOff(
+  #     moveMode=0,
+  #     rate=Null,
+  #     optionsMask=0,
+  #     optionsOverride=0
+  # )
+  ```
+</Tip>
+
+## Reading attributes
+
+Use `devCtrl.ReadAttribute()` to read one or more attributes:
+
+```python
+await devCtrl.ReadAttribute(nodeid, [(endpoint, Clusters.<Cluster>.Attributes.<Attribute>)])
+```
+
+**Single attribute:**
+
+```python
+await devCtrl.ReadAttribute(1234, [(0, Clusters.BasicInformation.Attributes.VendorName)])
+```
+
+**Multiple attributes in one call:**
+
+```python
+attributes = [
+    (0, Clusters.BasicInformation.Attributes.VendorName),
+    (0, Clusters.BasicInformation.Attributes.ProductName),
+    (0, Clusters.BasicInformation.Attributes.SoftwareVersion),
+    (0, Clusters.BasicInformation.Attributes.HardwareVersion),
+]
+result = await devCtrl.ReadAttribute(1234, attributes)
+```
+
+**Read the on/off state:**
+
+```python
+result = await devCtrl.ReadAttribute(1234, [(1, Clusters.OnOff.Attributes.OnOff)])
+```
+
+**Read occupancy sensor:**
+
+```python
+result = await devCtrl.ReadAttribute(1234, [(1, Clusters.OccupancySensing.Attributes.Occupancy)])
+```
+
+## Writing attributes
+
+Use `devCtrl.WriteAttribute()` to write a value to a writable attribute:
+
+```python
+await devCtrl.WriteAttribute(nodeid, [(endpoint, Clusters.<Cluster>.Attributes.<Attribute>(value=<value>))])
+```
+
+Examples:
+
+```python
+# Write an integer
+await devCtrl.WriteAttribute(1234, [(1, Clusters.UnitTesting.Attributes.Int8u(value=1))])
+
+# Write a boolean
+await devCtrl.WriteAttribute(1234, [(1, Clusters.UnitTesting.Attributes.Boolean(value=True))])
+
+# Write a byte string
+await devCtrl.WriteAttribute(1234, [(1, Clusters.UnitTesting.Attributes.OctetString(value=b'123123\x00'))])
+
+# Write a character string
+await devCtrl.WriteAttribute(1234, [(1, Clusters.UnitTesting.Attributes.CharString(value='233233'))])
+```
+
+## Subscribing to attribute changes
+
+Pass `reportInterval=(min_seconds, max_seconds)` to `ReadAttribute()` to create a subscription:
+
+```python
+# Subscribe to occupancy sensor, reports between every 10–20 seconds
+sub = await devCtrl.ReadAttribute(
+    1234,
+    [(1, Clusters.OccupancySensing.Attributes.Occupancy)],
+    reportInterval=(10, 20)
+)
+```
+
+The subscription object receives push updates as the attribute value changes. To cancel the subscription:
+
+```python
+sub.Shutdown()
+```
+
+## Exploring clusters with tab completion
+
+The `Clusters` module contains every Matter cluster as a Python class. Use tab completion to navigate the hierarchy:
+
+- Type `Clusters.` and press Tab to list all clusters.
+- Type `Clusters.OnOff.` and press Tab to see `Attributes`, `Commands`, `Events`, and other sub-classes.
+- Type `Clusters.OnOff.Attributes.` and press Tab to list all attributes.
+- Type `Clusters.OnOff.Commands.` and press Tab to list all commands.
+
+This makes it easy to discover what a device supports without consulting documentation.
+
+## Available Python modules
+
+When matter-repl starts, these modules and objects are automatically available:
+
+| Object / Module | Description |
+|---|---|
+| `devCtrl` | Default `ChipDeviceController` instance for the default fabric |
+| `caList` | List of `CertificateAuthority` instances |
+| `certificateAuthorityManager` | Manages CA lifecycle and persistence |
+| `Clusters` | All Matter cluster definitions (attributes, commands, events) |
+| `chip.interaction_model` | Status codes and interaction model types |
+| `chip.clusters.Attribute` | Attribute path and subscription types |
+| `chip.ChipDeviceCtrl` | Raw device controller API |
+
+## Full API reference
+
+The `ChipDeviceController` supports additional methods beyond what is shown here. Key methods include:
+
+| Method | Description |
+|---|---|
+| `DiscoverCommissionableNodes()` | Scan for unprovisioned devices |
+| `ConnectBLE(discriminator, pin, nodeId)` | Commission via BLE |
+| `CommissionWithCode(payload, nodeId)` | Commission via QR code or manual code |
+| `SetThreadOperationalDataset(dataset)` | Provide Thread credentials |
+| `SetWiFiCredentials(ssid, password)` | Provide Wi-Fi credentials |
+| `SendCommand(nodeId, endpoint, command)` | Invoke a cluster command |
+| `ReadAttribute(nodeId, attrs, reportInterval)` | Read or subscribe to attributes |
+| `WriteAttribute(nodeId, attrs)` | Write attribute values |
+
+Full API documentation is available at the [CHIP Device Controller API reference](https://project-chip.github.io/connectedhomeip-doc/testing/ChipDeviceCtrlAPI.html).
+
+## Running automated tests
+
+matter-repl includes `mobile-device-test.py` for testing Matter accessories:
+
+```bash
+# Run all tests against a local app, with factory reset
+./scripts/tests/run_python_test.py --app chip-all-clusters-app --factory-reset
+
+# Run with a custom script timeout and exclude a specific test
+./scripts/tests/run_python_test.py \
+    --app out/linux-x64-all-clusters-no-ble-no-wifi-tsan-clang/chip-all-clusters-app \
+    --factory-reset \
+    --script-args "-t 90 --disable-test ClusterObjectTests.TestTimedRequestTimeout"
+```
+
+Key `mobile-device-test.py` options:
+
+| Option | Description |
+|---|---|
+| `--controller-nodeid` | Node ID of the controller |
+| `--device-nodeid` | Node ID of the device under test |
+| `--discriminator` | BLE discriminator of the device |
+| `--setup-pin` | Setup PIN code of the device |
+| `--enable-test <name>` | Run only specific tests |
+| `--disable-test <name>` | Exclude specific tests |
+| `--timeout <seconds>` | Overall test timeout |
+| `--log-level` | `ERROR`, `WARN`, `INFO`, or `DEBUG` |
+| `--print-test-list` | Print all available test cases and exit |
+
+## Debugging with GDB
+
+You can run matter-repl under GDB to debug the underlying C++ Matter SDK:
+
+```bash
+gdb --args python3 `which matter-repl`
+```
+
+Suppress noisy thread output, then run the REPL to load the SDK library:
+
+```
+(gdb) set print thread-events off
+(gdb) run
+```
+
+Once the `In [1]:` prompt appears, the Matter library is loaded. Press `Ctrl-Z` to interrupt and set breakpoints:
+
+```
+(gdb) b DeviceCommissioner::PairDevice
+(gdb) signal SIGCONT
+```
+
+The breakpoint will fire the next time `CommissionWithCode()` or `ConnectBLE()` is called from the Python REPL.

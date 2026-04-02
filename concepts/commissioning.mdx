@@ -1,0 +1,176 @@
+---
+title: "Commissioning"
+description: "The end-to-end process by which a Matter device is discovered, authenticated, and joined to a fabric — from PASE to operational credential provisioning."
+---
+
+Commissioning is the process that transitions a Matter device from an unconfigured, factory-fresh state into a fully operational member of a Matter fabric. It covers device discovery, password-authenticated session establishment, device attestation, operational credential provisioning, network configuration, and the final handshake that completes the join. After commissioning, the device holds a Node Operational Certificate (NOC) that uniquely identifies it on the fabric, and all subsequent communication uses certificate-based CASE sessions.
+
+## Roles
+
+| Role | Description |
+|---|---|
+| **Commissionee** | The device being commissioned. It advertises itself over BLE or mDNS and responds to commissioning commands on the PASE channel. |
+| **Commissioner** | The controller initiating the commissioning flow. It orchestrates every step: discovery, PASE, attestation verification, NOC issuance, and network setup. In the SDK, `DeviceCommissioner` (`src/controller/`) implements this role. |
+| **Administrator** | Once commissioning completes, the commissioner becomes a fabric administrator with `Administer` privilege over the node's Access Control cluster. |
+
+## Discovery
+
+Before a PASE session can be established, the commissioner must locate the commissionee. Two discovery mechanisms are used:
+
+<Tabs>
+  <Tab title="BLE (Bluetooth LE)">
+    Factory-new devices advertise over Bluetooth LE using Matter's commissioning payload. The advertisement encodes the device's discriminator (a 12-bit value) and a short discriminator for filtering.
+
+    ```bash
+    # Commission a device over BLE into a Thread network
+    chip-tool pairing ble-thread <node_id> hex:<thread_dataset> <pin_code> <discriminator>
+
+    # Commission a device over BLE into a Wi-Fi network
+    chip-tool pairing ble-wifi <node_id> <ssid> <password> <pin_code> <discriminator>
+    ```
+
+    After the BLE connection is established and the PASE session is formed, the commissioner uses the PASE channel to send network credentials to the device, which then connects to the target IP network. Further commissioning steps proceed over IP.
+  </Tab>
+  <Tab title="mDNS (on-network)">
+    Devices already on the IP network advertise their commissionable state via mDNS using the `_matterc._udp` service type. The commissioner resolves the advertisement to get the device's IP address and port.
+
+    ```bash
+    # Commission a device already on the network using its PIN code
+    chip-tool pairing onnetwork <node_id> <pin_code>
+
+    # Commission using PIN code and long discriminator
+    chip-tool pairing onnetwork-long <node_id> <pin_code> <discriminator>
+
+    # Commission using a QR code payload or manual pairing code
+    chip-tool pairing code <node_id> <qrcode_payload_or_manual_code>
+    ```
+  </Tab>
+</Tabs>
+
+### Discriminator and passcode
+
+Two values identify a commissionable device before the PASE session is established:
+
+- **Discriminator**: A 12-bit integer that distinguishes between multiple devices advertising simultaneously. It appears in both the BLE advertisement and the mDNS record. The device logs it at boot (e.g., `Setup Discriminator: 3840 (0xF00)`).
+- **Setup passcode**: A 27-bit numeric value (also called the PIN code or setup PIN) used as the PAKE password in SPAKE2+. It is printed on the device label and embedded in the QR code. Example: `20202021`.
+
+## Full commissioning flow
+
+The `CommissioningStage` enum in `src/controller/CommissioningDelegate.h` enumerates every step the SDK executes:
+
+<Steps>
+  <Step title="PASE session establishment (kSecurePairing)">
+    The commissioner establishes a **Passcode Authenticated Session Establishment (PASE)** session using the SPAKE2+ protocol and the setup passcode. This session is temporary and is used exclusively during commissioning.
+
+    The SDK logs: `Secure Session to Device Established` when PASE completes.
+
+    Over this PASE session, the commissioner has an implicit `Administer` privilege — no ACL entry is required at this point.
+  </Step>
+  <Step title="Read commissioning info (kReadCommissioningInfo)">
+    The commissioner reads attributes from several clusters to understand the device's capabilities: vendor and product IDs from Basic Information, regulatory location from General Commissioning, network interface info from Network Commissioning, and ICD management info.
+  </Step>
+  <Step title="Arm the fail-safe (kArmFailSafe)">
+    The commissioner sends the `ArmFailSafe` command (cluster 0x0030, command 0x00) to the device. This sets a timer on the device: if commissioning does not complete before the timer expires, the device rolls back any partial configuration changes and resets its commissioning state.
+
+    The default fail-safe timeout is 60 seconds (`kDefaultFailsafeTimeout`). The `CommissioningParameters` class allows callers to override this value.
+  </Step>
+  <Step title="Device attestation (kSendPAICertificateRequest, kSendDACCertificateRequest, kSendAttestationRequest, kAttestationVerification)">
+    The commissioner verifies that the commissionee is a genuine, certified Matter device:
+
+    1. Request the Product Attestation Intermediate (PAI) certificate via `CertificateChainRequest` (0x3E:2).
+    2. Request the Device Attestation Certificate (DAC) via `CertificateChainRequest` (0x3E:2).
+    3. Send an `AttestationRequest` (0x3E:0) with a random nonce; the device signs the attestation elements with its DAC private key.
+    4. Verify the attestation response: check that DAC → PAI → Product Attestation Authority (PAA) chain is valid, the signature over the nonce is correct, and the device is not on a revocation list.
+
+    If attestation fails, commissioning is aborted. Commissioners may be configured to allow certain failures for development (`DeviceAttestationDelegate`).
+  </Step>
+  <Step title="Operational CSR and NOC generation (kSendOpCertSigningRequest, kGenerateNOCChain)">
+    The commissioner sends a `CSRRequest` command (0x3E:4) to the device. The device generates an elliptic curve key pair and returns a Certificate Signing Request (CSR) signed with its new operational private key.
+
+    The commissioner (or an external Operational Credentials Delegate) signs the CSR to produce the Node Operational Certificate (NOC), which encodes:
+    - The device's new operational public key
+    - The fabric ID
+    - The assigned Node ID
+    - An optional Intermediate CA certificate (ICAC)
+
+    The `NocChain` struct in `CommissioningDelegate.h` carries `noc`, `icac`, `rcac`, and `ipk` (Identity Protection Key) fields.
+  </Step>
+  <Step title="Send trusted root and NOC (kSendTrustedRootCert, kSendNOC)">
+    The commissioner installs the Root CA certificate on the device via `AddTrustedRootCertificate` (0x3E:11), then calls `AddNOC` (0x3E:6) to install the NOC and ICAC.
+
+    `AddNOC` also takes a `CaseAdminNode` argument — the Node ID of the commissioner itself. The device automatically installs an ACL granting that Node ID `Administer` privilege over the entire node.
+  </Step>
+  <Step title="Network setup (kWiFiNetworkSetup or kThreadNetworkSetup, then kWiFiNetworkEnable or kThreadNetworkEnable)">
+    If the device was discovered over BLE, the commissioner sends network credentials:
+    - `AddOrUpdateWiFiNetwork` (0x31:2) followed by `ConnectNetwork` (0x31:6), or
+    - `AddOrUpdateThreadNetwork` (0x31:3) followed by `ConnectNetwork` (0x31:6).
+
+    The device connects to the operational network.
+  </Step>
+  <Step title="CASE session and commissioning complete (kFindOperationalForCommissioningComplete, kSendComplete)">
+    After the device joins the operational IP network, the commissioner performs **operational discovery** (mDNS lookup using the fabric-derived Node Operational ID) and establishes a **CASE (Certificate Authenticated Session Establishment)** session using the NOC credentials.
+
+    Over this CASE session, the commissioner sends `CommissioningComplete` (0x30:4). The device disarms the fail-safe and the commissioning flow is done. Future interactions all use CASE sessions.
+  </Step>
+</Steps>
+
+## The AutoCommissioner class
+
+The SDK provides `AutoCommissioner` (`src/controller/AutoCommissioner.h`) as a default implementation of `CommissioningDelegate`. It automatically progresses through all commissioning stages, reading device capabilities from `kReadCommissioningInfo` results and using them to populate subsequent steps.
+
+Custom commissioners can replace or extend `AutoCommissioner` by implementing `CommissioningDelegate` directly. The `SetCommissioningParameters` method accepts a `CommissioningParameters` object that carries all external inputs: Wi-Fi credentials, Thread operational dataset, attestation nonce, NOC chain overrides, and more.
+
+## Multi-fabric commissioning
+
+A single Matter device can be a member of up to 16 fabrics simultaneously, each managed by a different ecosystem or controller. Adding a device to a second fabric — *multi-fabric commissioning* — requires the device's current administrator to open a **commissioning window** before the second commissioner can begin.
+
+<Steps>
+  <Step title="Open the commissioning window">
+    The current administrator invokes `OpenCommissioningWindow` on the Administrator Commissioning cluster (0x003C). This temporarily re-enables the commissionable advertisement.
+
+    ```bash
+    # Open an Enhanced Commissioning Window for 300 seconds
+    # with 1000 PBKDF iterations and discriminator 2365
+    chip-tool pairing open-commissioning-window 1 1 300 1000 2365
+    ```
+
+    The command output includes a new manual pairing code and QR code payload specific to this window:
+
+    ```
+    CHIP:CTL: Manual pairing code: [36281602573]
+    CHIP:CTL: SetupQRCode: [MT:4CT91AFN00YHEE7E300]
+    ```
+  </Step>
+  <Step title="Commission from the second fabric">
+    A second commissioner uses the pairing code or QR code to commission the device onto its own fabric:
+
+    ```bash
+    chip-tool pairing code 1 36281602573 --commissioner-name beta
+    ```
+
+    The `--commissioner-name` flag selects which local fabric to use. Valid values are `alpha` (default), `beta`, `gamma`, and integers ≥ 4.
+  </Step>
+  <Step title="Operate on the second fabric">
+    After commissioning, the device can be controlled from either fabric independently:
+
+    ```bash
+    # Control via the second fabric
+    chip-tool onoff toggle 1 1 --commissioner-name beta
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+Because each fabric installs its own ACL, access policies on the device are fully independent per fabric. Fabric A's administrator cannot read or modify Fabric B's ACL entries.
+</Tip>
+
+## Related concepts
+
+<CardGroup cols={2}>
+  <Card title="Security" href="/concepts/security">
+    PASE, CASE, attestation certificates, and the NOC certificate chain.
+  </Card>
+  <Card title="Data model" href="/concepts/data-model">
+    The clusters involved in commissioning: General Commissioning, Operational Credentials, Network Commissioning.
+  </Card>
+</CardGroup>

@@ -1,0 +1,438 @@
+---
+title: 'Python testing framework'
+description: 'Write and run Matter integration tests using the Python chip-device-ctrl framework and the Mobly-based MatterBaseTest class.'
+---
+
+The Python test framework is built on top of `ChipDeviceCtrl.py` and the [Mobly](https://github.com/google/mobly) test framework. Python tests are integration tests that interact with the device under test (DUT) over the Matter protocol. They are used for certification testing and integration testing in the CI.
+
+All Python tests live in `src/python_testing/`.
+
+## Setting up the environment
+
+Before running any Python test you must compile and install the Python wheel.
+
+<Steps>
+  <Step title="Activate the Matter environment">
+    Use `bootstrap.sh` the first time. On subsequent setups, `activate.sh` is faster.
+
+    ```bash
+    # First time
+    . ./scripts/bootstrap.sh
+
+    # Subsequent runs
+    . ./scripts/activate.sh
+    ```
+  </Step>
+  <Step title="Build the Python wheel and create a venv">
+    ```bash
+    ./scripts/build_python.sh -i out/python_env
+    source out/python_env/bin/activate
+    ```
+  </Step>
+  <Step title="Commission a DUT">
+    Python tests commission the DUT themselves using the Python controller. The Python controller and chip-tool **do not share a fabric**, so devices must be commissioned by the Python test harness directly.
+
+    Pass commissioning arguments on the command line:
+
+    ```bash
+    python3 src/python_testing/TC_ACE_1_2.py \
+      --commissioning-method on-network \
+      --qr-code MT:-24J0AFN00KA0648G00
+    ```
+  </Step>
+</Steps>
+
+## Writing a Python test
+
+### Test class structure
+
+All test classes inherit from `MatterBaseTest`, which is defined in `matter_testing_infrastructure/matter/testing/matter_testing.py`. `MatterBaseTest` inherits from the Mobly `BaseTestClass` and provides:
+
+- `self.default_controller` — a pre-configured `ChipDeviceCtrl` instance
+- `self.dut_node_id` — the node ID of the DUT
+- Helper methods for reading attributes, sending commands, and managing PICS
+
+Test methods must start with `test_`. For integration with the certification test harness, the method name must follow the pattern `test_TC_PICSCODE_#_#`.
+
+Any test method that calls `async` APIs must be decorated with `@async_test_body`.
+
+```python
+import matter.clusters as Clusters
+from mobly import asserts
+from matter.testing.decorators import async_test_body
+from matter.testing.matter_testing import MatterBaseTest
+from matter.testing.runner import default_matter_test_main
+
+
+class TC_BINFO_2_1(MatterBaseTest):
+
+    def desc_TC_BINFO_2_1(self) -> str:
+        return "[TC-BINFO-2.1] Attributes with server as DUT"
+
+    def steps_TC_BINFO_2_1(self):
+        return [
+            TestStep(1, "Commission DUT", is_commissioning=True),
+            TestStep(2, "Read VendorName attribute"),
+            TestStep(3, "Read ProductName attribute"),
+        ]
+
+    def pics_TC_BINFO_2_1(self) -> list[str]:
+        return ["BINFO.S"]
+
+    @async_test_body
+    async def test_TC_BINFO_2_1(self):
+        self.step(1)  # Commissioning
+
+        self.step(2)
+        vendor_name = await self.read_single_attribute_check_success(
+            cluster=Clusters.BasicInformation,
+            attribute=Clusters.BasicInformation.Attributes.VendorName,
+            endpoint=0,
+        )
+        asserts.assert_true(isinstance(vendor_name, str), "VendorName must be a string")
+
+        self.step(3)
+        product_name = await self.read_single_attribute_check_success(
+            cluster=Clusters.BasicInformation,
+            attribute=Clusters.BasicInformation.Attributes.ProductName,
+            endpoint=0,
+        )
+        asserts.assert_true(len(product_name) > 0, "ProductName must not be empty")
+
+
+if __name__ == "__main__":
+    default_matter_test_main()
+```
+
+<Note>
+  The two lines `if __name__ == "__main__": default_matter_test_main()` must appear verbatim at the bottom of every Python test file. `default_matter_test_main()` sets up commissioning, parses command-line arguments, and runs all test methods.
+</Note>
+
+### Test harness integration methods
+
+To integrate with the certification test harness UI, define the following optional methods on your class:
+
+| Method | Purpose |
+|--------|---------|
+| `steps_<TestMethodName>()` | Returns a list of `TestStep` objects describing each step |
+| `desc_<TestMethodName>()` | Returns a string description of the test |
+| `pics_<TestMethodName>()` | Returns a list of top-level PICS codes that gate the entire test |
+| `default_timeout` (property) | Override the 90-second default timeout |
+
+Use `self.step(n)` within the test body to advance through the step list.
+
+## The chip.clusters module
+
+Cluster definitions are code-generated from the Matter data model. Import them with:
+
+```python
+import matter.clusters as Clusters
+```
+
+Each cluster is accessed as `Clusters.<ClusterName>` and contains the following sub-namespaces:
+
+<AccordionGroup>
+  <Accordion title="Attributes">
+    Attributes derive from `ClusterAttributeDescriptor`. Use the class for reads, and an instance with a value for writes.
+
+    ```python
+    # Read: use the class
+    Clusters.OnOff.Attributes.OnTime
+
+    # Write: instantiate with the value
+    Clusters.OnOff.Attributes.OnTime(30)
+
+    # Full example: write NodeLabel on endpoint 0
+    res = await dev_ctrl.WriteAttribute(
+        nodeId=self.dut_node_id,
+        attributes=[(0, Clusters.BasicInformation.Attributes.NodeLabel("Test"))]
+    )
+    asserts.assert_equal(res[0].status, Status.Success, "write failed")
+    ```
+  </Accordion>
+  <Accordion title="Commands">
+    Commands derive from `ClusterCommand`. Instantiate with named field arguments.
+
+    ```python
+    # Command with arguments
+    cmd = Clusters.OnOff.Commands.OnWithTimedOff(
+        onOffControl=0,
+        onTime=5,
+        offWaitTime=8
+    )
+    await dev_ctrl.SendCommand(self.dut_node_id, endpoint=1, payload=cmd)
+
+    # Command that returns a response
+    pai = await dev_ctrl.SendCommand(
+        self.dut_node_id,
+        0,
+        Clusters.OperationalCredentials.Commands.CertificateChainRequest(2)
+    )
+    ```
+  </Accordion>
+  <Accordion title="Enums and Bitmaps">
+    ```python
+    # Enum
+    Clusters.AccessControl.Enums.AccessControlEntryPrivilegeEnum.kAdminister
+
+    # Bitmap / Feature map
+    Clusters.LaundryWasherControls.Bitmaps.Feature.kSpin
+    ```
+  </Accordion>
+  <Accordion title="Structs">
+    ```python
+    Clusters.BasicInformation.Structs.ProductAppearanceStruct(
+        finish=Clusters.BasicInformation.Enums.ProductFinishEnum.kFabric,
+        primaryColor=Clusters.BasicInformation.Enums.ColorEnum.kBlack
+    )
+    ```
+  </Accordion>
+  <Accordion title="ID-based lookup">
+    ```python
+    import matter.clusters.ClusterObjects as ClusterObjects
+
+    # Look up a cluster by its numeric ID
+    cluster = ClusterObjects.ALL_CLUSTERS[cluster_id]
+
+    # Look up an attribute by cluster ID and attribute ID
+    attr = ClusterObjects.ALL_ATTRIBUTES[cluster_id][attribute_id]
+
+    # Look up a command by cluster ID and command ID
+    cmd = ClusterObjects.ALL_ACCEPTED_COMMANDS[cluster_id][cmd_id]
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## ChipDeviceCtrl API
+
+`self.default_controller` is an instance of `ChipDeviceCtrl`. The most commonly used methods are:
+
+### Reading attributes
+
+```python
+# Read a single attribute (convenience helper on MatterBaseTest)
+value = await self.read_single_attribute_check_success(
+    cluster=Clusters.BasicInformation,
+    attribute=Clusters.BasicInformation.Attributes.VendorName,
+    endpoint=0,
+)
+
+# Wildcard read — all clusters on all endpoints
+result = await dev_ctrl.ReadAttribute(node_id, [()])
+
+# Single endpoint wildcard
+result = await dev_ctrl.ReadAttribute(node_id, [(0)])
+
+# Single cluster on endpoint 1
+result = await dev_ctrl.ReadAttribute(node_id, [(1, Clusters.OnOff)])
+
+# Specific attribute
+result = await dev_ctrl.ReadAttribute(node_id, [(1, Clusters.OnOff.Attributes.OnTime)])
+```
+
+### Writing attributes
+
+```python
+res = await dev_ctrl.WriteAttribute(
+    nodeId=self.dut_node_id,
+    attributes=[(0, Clusters.BasicInformation.Attributes.NodeLabel("Test"))]
+)
+asserts.assert_equal(res[0].status, Status.Success, "write failed")
+```
+
+### Sending commands
+
+```python
+# Command with a status response (raises InteractionModelError on failure)
+await dev_ctrl.SendCommand(
+    self.dut_node_id,
+    endpoint=1,
+    payload=Clusters.OnOff.Commands.On()
+)
+```
+
+### Subscriptions
+
+```python
+urgent = 1
+subscription = await dev_ctrl.ReadEvent(
+    nodeId=self.dut_node_id,
+    events=[(1, Clusters.TimeSynchronization.Events.MissingTrustedTimeSource, urgent)],
+    reportInterval=[1, 3]
+)
+
+cb = EventSubscriptionHandler(cluster, cluster_id, event_id)
+subscription.SetEventUpdateCallback(callback=cb)
+
+try:
+    cb.get_event_from_queue(block=True, timeout=30)
+except queue.Empty:
+    asserts.assert_fail("Timeout waiting for event")
+```
+
+## MatterBaseTest helper methods
+
+`MatterBaseTest` provides convenience wrappers so you rarely need to call the controller API directly:
+
+| Method | Description |
+|--------|-------------|
+| `read_single_attribute_check_success()` | Read one attribute; fail the test if an error is returned |
+| `read_single_attribute_expect_error()` | Read one attribute; fail the test if no error is returned |
+| `send_single_cmd()` | Send one command with default controller and node ID |
+| `step(n)` | Advance the step counter for test harness integration |
+| `skip_step(n)` | Mark a step as skipped |
+| `skip_remaining_steps(n)` | Skip all steps from `n` onward |
+| `check_pics(code)` | Return True if the PICS code is set |
+| `pics_guard(value)` | Skip the current step if `value` is False |
+| `record_error(msg)` | Record a non-fatal error (deferred failure) |
+| `record_warning(msg)` | Record a warning |
+
+## Test guards
+
+Guards let you skip test steps when the DUT does not support a required feature, attribute, or command.
+
+<CodeGroup>
+
+```python Attribute guard
+self.step(2)
+if await self.attribute_guard(
+    endpoint=self.endpoint,
+    attribute=Clusters.OperationalState.Attributes.OperationalState
+):
+    # Attribute exists — proceed with test step
+    value = await self.read_single_attribute_check_success(...)
+```
+
+```python Feature guard
+self.step(3)
+if await self.feature_guard(
+    endpoint=self.endpoint,
+    cluster=Clusters.BooleanStateConfiguration,
+    feature_int=Clusters.BooleanStateConfiguration.Bitmaps.Feature.kAudible
+):
+    # Feature is supported — proceed
+    pass
+```
+
+```python run_if_endpoint_matches decorator
+from matter.testing.decorators import has_feature, has_cluster, run_if_endpoint_matches
+
+@run_if_endpoint_matches(
+    has_feature(
+        Clusters.CameraAvStreamManagement,
+        Clusters.CameraAvStreamManagement.Bitmaps.Feature.kSnapshot
+    )
+)
+async def test_TC_AVSM_2_2(self):
+    # Skipped automatically if the feature is absent
+    pass
+```
+
+</CodeGroup>
+
+## Advanced: multi-fabric and multi-controller tests
+
+```python
+# Create a controller on a new fabric
+new_ca = self.certificate_authority_manager.NewCertificateAuthority()
+new_fabric_admin = new_ca.NewFabricAdmin(
+    vendorId=0xFFF1,
+    fabricId=self.matter_test_config.fabric_id + 1
+)
+TH2 = new_fabric_admin.NewController(nodeId=112233)
+
+# Open an enhanced commissioning window
+params = self.OpenCommissioningWindow(
+    dev_ctrl=self.default_controller,
+    node_id=self.dut_node_id
+)
+
+# Reboot the DUT
+await self.request_device_reboot()
+
+# Factory reset the DUT
+await self.request_device_factory_reset()
+```
+
+## Running tests
+
+### Against a live DUT
+
+```bash
+python3 src/python_testing/TC_ACE_1_2.py \
+  --commissioning-method on-network \
+  --qr-code MT:-24J0AFN00KA0648G00 \
+  --storage-path admin_storage.json
+```
+
+### With a local example app using run_python_test.py
+
+`run_python_test.py` starts an example app on the host machine and handles factory resets. This is the same mechanism used in CI.
+
+```bash
+./scripts/tests/run_python_test.py \
+  --factory-reset \
+  --app ./out/linux-x64-light-no-ble/chip-lighting-app \
+  --app-args "--trace-to json:log" \
+  --script src/python_testing/TC_ACE_1_2.py \
+  --script-args "--commissioning-method on-network --qr-code MT:-24J0AFN00KA0648G00"
+```
+
+### Full example with PICS and tracing
+
+```bash
+./scripts/tests/run_python_test.py \
+  --factory-reset \
+  --app out/linux-x64-all-clusters/chip-all-clusters-app \
+  --app-args "--discriminator 1234 --KVS kvs1 --trace-to json:${TRACE_APP}.json" \
+  --script src/python_testing/TC_ACL_2_10.py \
+  --script-args "--storage-path admin_storage.json \
+    --commissioning-method on-network \
+    --discriminator 1234 \
+    --passcode 20202021 \
+    --PICS src/app/tests/suites/certification/ci-pics-values \
+    --endpoint 1"
+```
+
+### Running all Python tests
+
+```bash
+./scripts/tests/local.py build          # compile all prerequisites
+./scripts/tests/local.py python-tests   # run all CI-runnable Python tests
+```
+
+## Defining CI test arguments
+
+Place the CI configuration in a comment block at the top of the test file:
+
+```python
+# === BEGIN CI TEST ARGUMENTS ===
+# test-runner-runs:
+#   run1:
+#     app: ${ALL_CLUSTERS_APP}
+#     app-args: --discriminator 1234 --KVS kvs1 --trace-to json:${TRACE_APP}.json
+#     script-args: >
+#       --storage-path admin_storage.json
+#       --commissioning-method on-network
+#       --discriminator 1234
+#       --passcode 20202021
+#       --PICS src/app/tests/suites/certification/ci-pics-values
+#       --trace-to json:${TRACE_TEST_JSON}.json
+#       --trace-to perfetto:${TRACE_TEST_PERFETTO}.perfetto
+#     factory-reset: true
+#     quiet: true
+# === END CI TEST ARGUMENTS ===
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `app` | Application placeholder (e.g., `${ALL_CLUSTERS_APP}`) |
+| `app-args` | Arguments passed to the application |
+| `script-args` | Arguments passed to the test script |
+| `factory-reset` | Whether to factory-reset before running |
+| `quiet` | Suppress verbose output |
+| `app-ready-pattern` | Regex to wait for before starting the test |
+
+<Warning>
+  Add your test to the `repl_tests_linux` section of `.github/workflows/tests.yaml` to enable it in CI. Always set the PICS file to `src/app/tests/suites/certification/ci-pics-values` for CI runs.
+</Warning>

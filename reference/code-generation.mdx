@@ -1,0 +1,268 @@
+---
+title: "Code Generation Pipeline"
+description: "How the Matter SDK generates C++ code from cluster XML definitions through ZAP and .matter IDL files. Covers scripts, outputs, pre-generation, and integration with the build system."
+---
+
+## Overview
+
+Matter devices depend heavily on code generation to produce the cluster-specific data types, callbacks, and attribute storage boilerplate that the ember framework requires. Instead of writing this scaffolding by hand, the SDK derives it from machine-readable configuration files.
+
+The pipeline has two stages:
+
+1. **ZAP stage**: `.zap` files → `zap-cli` → application-specific ember layer C++ + `.matter` IDL files
+2. **codegen.py stage**: `.matter` IDL files → `scripts/codegen.py` → typed C++ structures, Python bindings, Java/Kotlin wrappers, and more
+
+<Info>
+Generated files live in `zzz_generated/` and alongside `.zap` files as `.matter` files. These files are committed to the repository so that contributors without a full build environment can still read the generated outputs.
+</Info>
+
+## Code Generation Inputs: `.zap` Files
+
+Every application configures the specific set of endpoints and clusters it needs based on the device type it supports. This configuration is stored in `*.zap` files, which are large JSON documents edited using the [ZAP GUI tool](/reference/zap-intro).
+
+Code generation is split into two areas:
+
+- **Data serialization**: structures, lists, and command types for both client and server side
+- **Ember callback setup**: server-side only — what processing runs when a command is received, what RAM is reserved for attribute storage
+
+### ZCL Settings Files
+
+Two JSON settings files define the cluster XML source paths and SDK access methods:
+
+| File | Purpose |
+|---|---|
+| `src/app/zap-templates/zcl/zcl.json` | Default for all standard applications |
+| `src/app/zap-templates/zcl/zcl-with-test-extensions.json` | Used by `all-clusters-app` for testing cluster extensions |
+
+### Installing ZAP
+
+ZAP is installed automatically via CIPD during the SDK bootstrap (`scripts/setup/zap.json`). This makes `zap-cli` available on `$PATH` inside a bootstrapped environment.
+
+To use a custom ZAP installation, set one of:
+
+```bash
+export ZAP_INSTALL_PATH=/path/to/unpacked/zap/release
+# or, if running from ZAP source:
+export ZAP_DEVELOPMENT_PATH=/path/to/zap/source
+```
+
+## Human-Readable Inputs: `.matter` Files
+
+`.zap` files are large JSON blobs with Zigbee legacy fields that are not suitable for code review. The SDK also maintains a `.matter` IDL file alongside every `.zap` file. These files:
+
+- Are designed to be human-readable (similar to protobuf or Android AIDL syntax)
+- Contain only Matter-specific data
+- Are suitable for code review and change auditing
+- Are machine-parseable by `scripts/py_matter_idl` and `scripts/codegen.py`
+
+`.matter` files are generated from `.zap` files during application-specific code generation. Both files must be committed together.
+
+### `.matter` Parsing and Codegen
+
+The `scripts/py_matter_idl` package and `scripts/codegen.py` script process `.matter` files. The `.matter`-based codegen pipeline has several advantages over ZAP:
+
+<Accordion title="Advantages of .matter-based codegen over zap-cli">
+- Fewer third-party dependencies (no large `npm` package tree)
+- Runs significantly faster
+- Can generate multiple files per cluster (enabling larger compilations that don't exceed RAM)
+- More flexible Jinja2-based templating
+- Human-readable, reviewable inputs
+- Provably deterministic (no underlying SQLite database with legacy Zigbee assumptions)
+- Synchronous processing model
+- Unit-tested and fully typed
+</Accordion>
+
+To generate a `.matter` file from a `.zap` file:
+
+```bash
+scripts/tools/zap/generate.py ${ZAP_FILE_PATH}
+```
+
+This uses the template at `src/app/zap-templates/matter-idl.json` to produce the IDL.
+
+To lint a `.matter` file after generation:
+
+```bash
+matter-idl-lint ${MATTER_FILE_PATH}
+```
+
+## Code Generation Outputs
+
+Generated code falls into several categories:
+
+<Tabs>
+  <Tab title="Application-Specific">
+    ZAP generation targets the `.zap` files in `examples/` and produces:
+
+    - Server-side callback registration (what handlers to invoke for each command)
+    - Attribute RAM allocation tables
+    - Cluster feature flag definitions
+
+    `codegen.py` also generates a subset of application-specific files from the `.matter` IDL.
+  </Tab>
+  <Tab title="Automated Tests">
+    Embedded client-side tools (`chip-tool`, `darwin-framework-tool`) generate test-definition data. Each uses its own template:
+
+    ```
+    examples/${TOOL}/templates/tests/templates.json
+    ```
+  </Tab>
+  <Tab title="Controller Clusters">
+    The file `src/controller/data_model/controller-clusters.zap` contains cluster selections for all clusters a controller might access. This is used as an "all clusters" selection for client-side code generation targeting tools, tests, Java, Python, and other language bindings.
+  </Tab>
+</Tabs>
+
+## Running Code Generation
+
+### Regenerate All Files
+
+To regenerate all possible outputs (all categories):
+
+```bash
+./scripts/tools/zap_regen_all.py
+```
+
+This can take several minutes. To speed up development when iterating on YAML tests:
+
+```bash
+# Regenerate only test-related outputs
+./scripts/tools/zap_regen_all.py --type tests
+
+# Regenerate only chip-tool test outputs
+./scripts/tools/zap_regen_all.py --type tests --tests chip-tool
+```
+
+### Regenerate a Single Application
+
+Use `scripts/tools/zap/generate.py` to regenerate the `.matter` file for a specific app:
+
+```bash
+./scripts/tools/zap/generate.py examples/bridge-app/bridge-common/bridge-app.zap
+```
+
+This produces the `.matter` file alongside the `.zap` file. To generate additional output types, pass `--templates` and optionally `--output-dir`:
+
+```bash
+./scripts/tools/zap/generate.py \
+    --templates src/app/zap-templates/app-templates.json \
+    --output-dir out/gen \
+    examples/lighting-app/lighting-common/lighting-app.zap
+```
+
+### Typical Application Update Workflow
+
+<Steps>
+  <Step title="Edit the .zap file in the ZAP GUI">
+    ```bash
+    ./scripts/tools/zap/run_zaptool.sh $PATH_TO_ZAP_FILE
+    ```
+  </Step>
+  <Step title="Regenerate the .matter IDL">
+    ```bash
+    ./scripts/tools/zap/generate.py $PATH_TO_ZAP_FILE
+    ```
+    Note: the output directory argument is not used for `.matter` file generation — the file is placed alongside the `.zap` file automatically.
+  </Step>
+  <Step title="Rebuild the application">
+    The build system picks up the updated files automatically.
+  </Step>
+  <Step title="Run device composition tests">
+    Verify spec compliance:
+    ```bash
+    python src/python_testing/TC_DeviceConformance.py
+    ```
+  </Step>
+</Steps>
+
+## Pre-Generated Code
+
+Pre-generation allows code to be generated once and committed, avoiding the need to run code generation at build time. This is useful when:
+
+- Importing into build systems that lack ZAP/codegen prerequisites
+- Saving build time at the expense of running generation for all possible configurations upfront
+- Comparing generated code changes across SDK versions
+
+### Generating Pre-Generated Output
+
+```bash
+scripts/codepregen.py ${OUTPUT_DIRECTORY:-./zzz_pregenerated/}
+
+# Generate only for specific apps:
+scripts/codepregen.py \
+    --input-glob "*all-clusters*" \
+    --input-glob "*controller*" \
+    ${OUTPUT_DIRECTORY:-./zzz_pregenerated/}
+```
+
+For `.zap` files outside the CHIP repository, specify the source root so paths are computed correctly:
+
+```bash
+scripts/codepregen.py \
+    --external-root ${PATH_TO_SOURCE_ROOT} \
+    ${OUTPUT_DIRECTORY:-./zzz_pregenerated/}
+```
+
+Files at `$PATH_TO_SOURCE_ROOT/some/path/foo.zap` will generate output into `$OUTPUT_DIRECTORY/some/path/foo/...`.
+
+### Using Pre-Generated Code at Build Time
+
+<CodeGroup>
+```shell build_examples.py
+./scripts/build/build_examples.py \
+    --target $TARGET \
+    --pregen-dir $PREGEN_DIR \
+    build
+```
+
+```shell GN builds
+gn gen --check --fail-on-unused-args \
+    --args='chip_code_pre_generated_directory="/some/pregen/dir"'
+```
+
+```shell CMake / West (NRF)
+west build --cmake-only \
+    -d /workspace/out/nrf-nrf5340dk-light \
+    -b nrf5340dk_nrf5340_cpuapp \
+    /workspace/examples/lighting-app/nrfconnect \
+    -- -DCHIP_CODEGEN_PREGEN_DIR=/some/pregen/dir
+```
+
+```shell CMake / idf.py (ESP32)
+idf.py -C examples/all-clusters-app/esp32 \
+    -B /workspace/out/esp32-m5stack-all-clusters \
+    -DCHIP_CODEGEN_PREGEN_DIR=/some/pregen/dir \
+    reconfigure
+```
+</CodeGroup>
+
+## Compile-Time Code Generation
+
+A subset of code generation runs at compile time. The build rules that invoke `generate.py` and `codegen.py` at compile time are defined at:
+
+- `src/app/chip_data_model.cmake`
+- `src/app/chip_data_model.gni`
+
+## Code Generation Tests
+
+Code generation is expected to be stable between builds. The build system validates this using golden image tests.
+
+<Accordion title="codegen.py golden image tests">
+These tests run against inputs/outputs in `scripts/idl/tests`. The full list of expected generators and outputs is in `available_tests.yaml`, and the test runner is `test_generators.py`.
+
+To force golden image replacement:
+```bash
+IDL_GOLDEN_REGENERATE=1 ninja check
+```
+</Accordion>
+
+<Accordion title="generate.py golden image tests">
+These tests run against inputs/outputs in `scripts/tools/zap/tests`. The full list is in `available_tests.yaml` and the runner is `scripts/tools/zap/test_generate.py`.
+
+To force golden image replacement:
+```bash
+ZAP_GENERATE_GOLDEN_REGENERATE=1 ninja check
+
+# Or run standalone in a bootstrapped environment:
+./scripts/tools/zap/test_generate.py --output out/gen --regenerate
+```
+</Accordion>
